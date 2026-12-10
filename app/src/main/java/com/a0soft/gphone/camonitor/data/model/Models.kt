@@ -1,16 +1,28 @@
 package com.a0soft.gphone.camonitor.data.model
 
 import com.a0soft.gphone.camonitor.config.AppConfig
+import com.a0soft.gphone.camonitor.data.security.ProtocolV2
 import org.json.JSONObject
 
 /**
- * QR Code Pairing schema exchanged between Camera PA and Viewer PB.
+ * Structured outcome of parsing a QR code or `#pair=` link.
+ * Distinguishes protocol version mismatch from malformed QR payloads so UI can guide upgrades.
+ */
+sealed class PairingParseResult {
+    data class Success(val payload: PairingPayload) : PairingParseResult()
+    data class VersionMismatch(val foundVersion: Int) : PairingParseResult()
+    object Invalid : PairingParseResult()
+}
+
+/**
+ * Protocol v2 QR Code Pairing schema exchanged between Camera PA and Viewer PB.
  */
 data class PairingPayload(
-    val ver: Int = 1,
+    val ver: Int = ProtocolV2.PROTOCOL_VERSION,
     val deviceId: String,
     val name: String,
-    val secret: String, // 256-bit Base64 OTP secret
+    val secret: String, // 256-bit Base64 OTP secret (>= 32 chars)
+    val pkHash: String, // 128-bit Base64url SHA-256 fingerprint of PA SPKI public key (22 chars)
     val broker: String? = null
 ) {
     fun toJson(): String {
@@ -19,6 +31,7 @@ data class PairingPayload(
             put("deviceId", deviceId)
             put("name", name)
             put("secret", secret)
+            put("pkHash", pkHash)
             broker?.let { put("broker", it) }
         }.toString()
     }
@@ -35,36 +48,53 @@ data class PairingPayload(
         const val DEFAULT_WEB_VIEWER_BASE_URL = AppConfig.WEB_VIEWER_BASE_URL
         const val PAIR_FRAGMENT_PREFIX = "#pair="
 
-        fun fromJson(jsonStr: String): PairingPayload? {
+        fun parseJson(jsonStr: String): PairingParseResult {
             return try {
                 val json = JSONObject(jsonStr)
-                val deviceId = json.getString("deviceId").trim()
-                val name = json.getString("name").trim()
-                val secret = json.getString("secret").trim()
+                val ver = json.optInt("ver", 1)
+                val deviceId = json.optString("deviceId", "").trim()
+                val name = json.optString("name", "").trim()
+                val secret = json.optString("secret", "").trim()
                 if (deviceId.isEmpty() || name.isEmpty() || secret.isEmpty()) {
-                    return null
+                    return PairingParseResult.Invalid
                 }
-                PairingPayload(
-                    ver = json.optInt("ver", 1),
-                    deviceId = deviceId,
-                    name = name,
-                    secret = secret,
-                    broker = json.optString("broker").trim().takeIf { it.isNotEmpty() }
+                if (ver != ProtocolV2.PROTOCOL_VERSION) {
+                    return PairingParseResult.VersionMismatch(ver)
+                }
+                val pkHash = json.optString("pkHash", "").trim()
+                if (!ProtocolV2.DEVICE_ID_REGEX.matches(deviceId) ||
+                    secret.length < ProtocolV2.OTP_MIN_LENGTH ||
+                    !ProtocolV2.PK_HASH_REGEX.matches(pkHash)
+                ) {
+                    return PairingParseResult.Invalid
+                }
+                PairingParseResult.Success(
+                    PairingPayload(
+                        ver = ver,
+                        deviceId = deviceId,
+                        name = name,
+                        secret = secret,
+                        pkHash = pkHash,
+                        broker = json.optString("broker", "").trim().takeIf { it.isNotEmpty() }
+                    )
                 )
             } catch (_: Exception) {
-                null
+                PairingParseResult.Invalid
             }
         }
 
+        fun fromJson(jsonStr: String): PairingPayload? =
+            (parseJson(jsonStr) as? PairingParseResult.Success)?.payload
+
         /**
          * Parses either a universal `#pair=<base64url>` web viewer URL (or bare `#pair=` / `pair=`
-         * token) or a legacy raw JSON [PairingPayload]. Returns null if malformed.
+         * token) or raw JSON [PairingPayload]. Distinguishes version mismatch from malformed input.
          */
-        fun fromQrContent(raw: String): PairingPayload? {
+        fun parseQrContent(raw: String): PairingParseResult {
             val trimmed = raw.trim()
-            if (trimmed.isEmpty()) return null
+            if (trimmed.isEmpty()) return PairingParseResult.Invalid
             if (trimmed.startsWith("{")) {
-                return fromJson(trimmed)
+                return parseJson(trimmed)
             }
             return try {
                 val tokenStart = when {
@@ -72,78 +102,94 @@ data class PairingPayload(
                         trimmed.substringAfter(PAIR_FRAGMENT_PREFIX)
                     trimmed.startsWith("pair=") ->
                         trimmed.removePrefix("pair=")
-                    else -> return null
+                    else -> return PairingParseResult.Invalid
                 }
                 val token = tokenStart
                     .takeWhile { !it.isWhitespace() && it != '&' && it != '#' }
                     .replace("%3D", "=")
                     .replace("%3d", "=")
-                if (token.isEmpty()) return null
+                if (token.isEmpty()) return PairingParseResult.Invalid
                 val decodedBytes = java.util.Base64.getUrlDecoder().decode(token)
-                fromJson(String(decodedBytes, Charsets.UTF_8))
+                parseJson(String(decodedBytes, Charsets.UTF_8))
             } catch (_: Exception) {
-                null
+                PairingParseResult.Invalid
             }
         }
+
+        fun fromQrContent(raw: String): PairingPayload? =
+            (parseQrContent(raw) as? PairingParseResult.Success)?.payload
     }
 }
 
 /**
  * Persisted record of an authorized viewer or camera.
+ * Role is strictly "CAMERA" or "VIEWER" in Protocol v2.
  */
 data class PairedDevice(
     val deviceId: String,
     val name: String,
     val publicKeyBase64: String,
     val pairedTimestamp: Long,
-    val role: String? = null
+    val role: String? = null,
+    val broker: String? = null
 ) {
+    fun normalizedRole(): String? = when (role?.uppercase()) {
+        ROLE_CAMERA -> ROLE_CAMERA
+        ROLE_VIEWER -> ROLE_VIEWER
+        else -> null
+    }
+
     fun toJson(): JSONObject {
         return JSONObject().apply {
             put("deviceId", deviceId)
             put("name", name)
             put("publicKeyBase64", publicKeyBase64)
             put("pairedTimestamp", pairedTimestamp)
-            role?.let { put("role", it) }
+            normalizedRole()?.let { put("role", it) }
+            broker?.takeIf { it.isNotBlank() }?.let { put("broker", it) }
         }
     }
 
     companion object {
+        const val ROLE_CAMERA = "CAMERA"
+        const val ROLE_VIEWER = "VIEWER"
+
         fun fromJson(json: JSONObject): PairedDevice {
             return PairedDevice(
                 deviceId = json.getString("deviceId"),
                 name = json.getString("name"),
                 publicKeyBase64 = json.getString("publicKeyBase64"),
                 pairedTimestamp = json.getLong("pairedTimestamp"),
-                role = json.optString("role").takeIf { it.isNotEmpty() }
+                role = json.optString("role", "").takeIf { it.isNotEmpty() },
+                broker = json.optString("broker", "").takeIf { it.isNotEmpty() }
             )
         }
     }
 }
 
 /**
- * Encrypted and authenticated signaling message envelope sent over public MQTT.
+ * Protocol v2 zero-metadata encrypted & authenticated signaling envelope sent over public MQTT.
+ * Plaintext senderId / recipientId are intentionally omitted on the wire; identity & direction
+ * are resolved via opaque per-pair MQTT topics and cryptographically bound in AES-GCM AAD + ECDSA.
  */
 data class SignalingEnvelope(
-    val senderId: String,
-    val recipientId: String,
+    val version: Int = ProtocolV2.PROTOCOL_VERSION,
     val timestamp: Long,
     val nonce: String,
-    val ciphertext: String,
     val iv: String,
+    val ciphertext: String,
     val tag: String,
     val signature: String
 ) {
     fun toJson(): String {
         return JSONObject().apply {
-            put("senderId", senderId)
-            put("recipientId", recipientId)
-            put("timestamp", timestamp)
-            put("nonce", nonce)
-            put("ciphertext", ciphertext)
+            put("v", version)
+            put("ts", timestamp)
+            put("n", nonce)
             put("iv", iv)
+            put("ct", ciphertext)
             put("tag", tag)
-            put("signature", signature)
+            put("sig", signature)
         }.toString()
     }
 
@@ -151,15 +197,32 @@ data class SignalingEnvelope(
         fun fromJson(jsonStr: String): SignalingEnvelope? {
             return try {
                 val json = JSONObject(jsonStr)
+                if (!json.has("v") || json.optInt("v", -1) != ProtocolV2.PROTOCOL_VERSION) {
+                    return null
+                }
+                val ts = json.getLong("ts")
+                val nonce = json.getString("n")
+                val iv = json.getString("iv")
+                val ct = json.getString("ct")
+                val tag = json.getString("tag")
+                val sig = json.getString("sig")
+                if (ts <= 0L ||
+                    !ProtocolV2.NONCE_HEX_REGEX.matches(nonce) ||
+                    iv.isEmpty() ||
+                    ct.isEmpty() ||
+                    tag.isEmpty() ||
+                    sig.isEmpty()
+                ) {
+                    return null
+                }
                 SignalingEnvelope(
-                    senderId = json.getString("senderId"),
-                    recipientId = json.getString("recipientId"),
-                    timestamp = json.getLong("timestamp"),
-                    nonce = json.getString("nonce"),
-                    ciphertext = json.getString("ciphertext"),
-                    iv = json.getString("iv"),
-                    tag = json.getString("tag"),
-                    signature = json.getString("signature")
+                    version = ProtocolV2.PROTOCOL_VERSION,
+                    timestamp = ts,
+                    nonce = nonce,
+                    iv = iv,
+                    ciphertext = ct,
+                    tag = tag,
+                    signature = sig
                 )
             } catch (_: Exception) {
                 null
@@ -170,6 +233,8 @@ data class SignalingEnvelope(
 
 /**
  * Inner decrypted payload exchanged via signaling.
+ * WebRTC session messages carry a random [sid] bound to the viewer's connection attempt to prevent
+ * cross-reload replay of ANSWER / CAMERA_WAKING / ICE_CANDIDATE / REJECT envelopes.
  */
 sealed class SignalingMessage {
     data class PairRequest(
@@ -185,27 +250,32 @@ sealed class SignalingMessage {
     ) : SignalingMessage()
 
     data class Offer(
-        val sdp: String
+        val sdp: String,
+        val sid: String
     ) : SignalingMessage()
 
     data class Answer(
         val sdp: String,
         val cameraName: String? = null,
-        val fps: Int? = null
+        val fps: Int? = null,
+        val sid: String
     ) : SignalingMessage()
 
     data class IceCandidate(
         val sdpMid: String,
         val sdpMLineIndex: Int,
-        val sdp: String
+        val sdp: String,
+        val sid: String
     ) : SignalingMessage()
 
     data class Reject(
-        val reason: String
+        val reason: String,
+        val sid: String
     ) : SignalingMessage()
 
     data class CameraWaking(
-        val cameraName: String? = null
+        val cameraName: String? = null,
+        val sid: String
     ) : SignalingMessage()
 
     fun toJson(): String {
@@ -226,61 +296,100 @@ sealed class SignalingMessage {
             is Offer -> {
                 json.put("type", "OFFER")
                 json.put("sdp", sdp)
+                json.put("sid", sid)
             }
             is Answer -> {
                 json.put("type", "ANSWER")
                 json.put("sdp", sdp)
                 cameraName?.let { json.put("cameraName", it) }
                 fps?.let { json.put("fps", it) }
+                json.put("sid", sid)
             }
             is IceCandidate -> {
                 json.put("type", "ICE_CANDIDATE")
                 json.put("sdpMid", sdpMid)
                 json.put("sdpMLineIndex", sdpMLineIndex)
                 json.put("sdp", sdp)
+                json.put("sid", sid)
             }
             is Reject -> {
                 json.put("type", "REJECT")
                 json.put("reason", reason)
+                json.put("sid", sid)
             }
             is CameraWaking -> {
                 json.put("type", "CAMERA_WAKING")
                 cameraName?.let { json.put("cameraName", it) }
+                json.put("sid", sid)
             }
         }
         return json.toString()
     }
 
     companion object {
+        private fun requireValidSid(json: JSONObject): String? {
+            val sid = json.optString("sid", "").trim()
+            return sid.takeIf { ProtocolV2.SESSION_ID_REGEX.matches(it) }
+        }
+
         fun fromJson(jsonStr: String): SignalingMessage? {
             return try {
                 val json = JSONObject(jsonStr)
                 when (json.getString("type")) {
-                    "PAIR_REQUEST" -> PairRequest(
-                        pbDeviceId = json.getString("pbDeviceId"),
-                        pbName = json.getString("pbName"),
-                        pbPublicKeyBase64 = json.getString("pbPublicKeyBase64")
-                    )
-                    "PAIR_CONFIRM" -> PairConfirm(
-                        paDeviceId = json.getString("paDeviceId"),
-                        paName = json.getString("paName"),
-                        paPublicKeyBase64 = json.getString("paPublicKeyBase64")
-                    )
-                    "OFFER" -> Offer(sdp = json.getString("sdp"))
-                    "ANSWER" -> Answer(
-                        sdp = json.getString("sdp"),
-                        cameraName = json.optString("cameraName").takeIf { it.isNotEmpty() },
-                        fps = if (json.has("fps")) json.getInt("fps") else null
-                    )
-                    "ICE_CANDIDATE" -> IceCandidate(
-                        sdpMid = json.getString("sdpMid"),
-                        sdpMLineIndex = json.getInt("sdpMLineIndex"),
-                        sdp = json.getString("sdp")
-                    )
-                    "REJECT" -> Reject(reason = json.getString("reason"))
-                    "CAMERA_WAKING" -> CameraWaking(
-                        cameraName = json.optString("cameraName").takeIf { it.isNotEmpty() }
-                    )
+                    "PAIR_REQUEST" -> {
+                        val pbId = json.getString("pbDeviceId").trim()
+                        if (!ProtocolV2.DEVICE_ID_REGEX.matches(pbId)) return null
+                        PairRequest(
+                            pbDeviceId = pbId,
+                            pbName = json.getString("pbName"),
+                            pbPublicKeyBase64 = json.getString("pbPublicKeyBase64")
+                        )
+                    }
+                    "PAIR_CONFIRM" -> {
+                        val paId = json.getString("paDeviceId").trim()
+                        if (!ProtocolV2.DEVICE_ID_REGEX.matches(paId)) return null
+                        PairConfirm(
+                            paDeviceId = paId,
+                            paName = json.getString("paName"),
+                            paPublicKeyBase64 = json.getString("paPublicKeyBase64")
+                        )
+                    }
+                    "OFFER" -> {
+                        val sid = requireValidSid(json) ?: return null
+                        Offer(sdp = json.getString("sdp"), sid = sid)
+                    }
+                    "ANSWER" -> {
+                        val sid = requireValidSid(json) ?: return null
+                        val rawFps = if (json.has("fps") && !json.isNull("fps")) {
+                            json.getInt("fps").takeIf { it in 0..240 }
+                        } else null
+                        Answer(
+                            sdp = json.getString("sdp"),
+                            cameraName = json.optString("cameraName", "").takeIf { it.isNotEmpty() },
+                            fps = rawFps,
+                            sid = sid
+                        )
+                    }
+                    "ICE_CANDIDATE" -> {
+                        val sid = requireValidSid(json) ?: return null
+                        IceCandidate(
+                            sdpMid = json.getString("sdpMid"),
+                            sdpMLineIndex = json.getInt("sdpMLineIndex"),
+                            sdp = json.getString("sdp"),
+                            sid = sid
+                        )
+                    }
+                    "REJECT" -> {
+                        val sid = requireValidSid(json) ?: return null
+                        Reject(reason = json.getString("reason").take(128), sid = sid)
+                    }
+                    "CAMERA_WAKING" -> {
+                        val sid = requireValidSid(json) ?: return null
+                        CameraWaking(
+                            cameraName = json.optString("cameraName", "").takeIf { it.isNotEmpty() },
+                            sid = sid
+                        )
+                    }
                     else -> null
                 }
             } catch (_: Exception) {
@@ -420,7 +529,14 @@ sealed class ControlCommand {
     }
 
     companion object {
+        private val VALID_NIGHT_MODES = setOf("AUTO", "NIGHT", "NORMAL")
+
         fun fromJson(jsonStr: String): ControlCommand? {
+            if (jsonStr.length > ProtocolV2.MAX_DATACHANNEL_BYTES ||
+                jsonStr.toByteArray(Charsets.UTF_8).size > ProtocolV2.MAX_DATACHANNEL_BYTES
+            ) {
+                return null
+            }
             return try {
                 val json = JSONObject(jsonStr)
                 when (json.getString("cmd")) {
@@ -428,18 +544,38 @@ sealed class ControlCommand {
                     "TORCH_REPORT" -> TorchReport(enabled = json.getBoolean("enabled"))
                     "PTT_START" -> PttStart
                     "PTT_STOP" -> PttStop
-                    "RENAME" -> Rename(name = json.getString("name"))
-                    "BATTERY" -> Battery(
-                        percentage = json.getInt("pct"),
-                        isCharging = json.optBoolean("charging", false)
-                    )
+                    "RENAME" -> {
+                        val rawName = json.getString("name")
+                        if (rawName.length > 256) return null
+                        Rename(name = rawName)
+                    }
+                    "BATTERY" -> {
+                        val pct = json.getInt("pct")
+                        if (pct !in 0..100) return null
+                        Battery(
+                            percentage = pct,
+                            isCharging = json.optBoolean("charging", false)
+                        )
+                    }
                     "QUERY_BATTERY" -> QueryBattery
-                    "SET_NIGHT_MODE" -> SetNightMode(mode = json.getString("mode"))
-                    "NIGHT_MODE_REPORT" -> NightModeReport(
-                        mode = json.getString("mode"),
-                        isNightActive = json.optBoolean("active", false)
-                    )
-                    "FPS_REPORT" -> FpsReport(fps = json.getInt("fps"))
+                    "SET_NIGHT_MODE" -> {
+                        val mode = json.getString("mode")
+                        if (mode !in VALID_NIGHT_MODES) return null
+                        SetNightMode(mode = mode)
+                    }
+                    "NIGHT_MODE_REPORT" -> {
+                        val mode = json.getString("mode")
+                        if (mode !in VALID_NIGHT_MODES) return null
+                        NightModeReport(
+                            mode = mode,
+                            isNightActive = json.optBoolean("active", false)
+                        )
+                    }
+                    "FPS_REPORT" -> {
+                        val fps = json.getInt("fps")
+                        if (fps !in 0..240) return null
+                        FpsReport(fps = fps)
+                    }
                     else -> null
                 }
             } catch (_: Exception) {
@@ -461,22 +597,7 @@ data class LogEntry(
     val level: LogLevel,
     val tag: String,
     val message: String,
-    /**
-     * Milliseconds since process start.
-     *
-     * Wall-clock time alone is not trustworthy here: roaming between campus
-     * subnets triggers an NTP correction, and a jump backwards makes the log
-     * timeline read as if events happened out of order. The monotonic offset is
-     * immune to that, so a stall or a gap can still be measured accurately.
-     */
     val elapsedMs: Long = 0L,
-    /**
-     * Name of the thread that emitted the line.
-     *
-     * This is the single most useful field when diagnosing a freeze — without it
-     * "the main thread was busy" can only be inferred indirectly from a timeout
-     * message somewhere else in the log.
-     */
     val thread: String = ""
 ) {
     fun format(): String {
@@ -487,10 +608,6 @@ data class LogEntry(
     }
 
     companion object {
-        /**
-         * DateTimeFormatter is immutable and thread-safe (minSdk = 28),
-         * avoiding ThreadLocal lifecycle management and Date allocation.
-         */
         private val FORMATTER = java.time.format.DateTimeFormatter
             .ofPattern("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.US)
             .withZone(java.time.ZoneId.systemDefault())

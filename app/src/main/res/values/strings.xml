@@ -117,7 +117,8 @@
     <string name="cd_audio_playback_off">Audio Playback Off</string>
     <string name="viewer_reconnect_prompt">Camera connection lost. Auto-reconnecting or tap to retry now.</string>
     <string name="viewer_reconnect_now">Reconnect Now</string>
-    <string name="viewer_symmetric_nat_desc">Direct P2P traversal failed due to Carrier Symmetric NAT. Please connect devices to Wi-Fi or the same local network.</string>
+    <string name="viewer_symmetric_nat_desc">Direct P2P traversal failed due to Carrier Symmetric NAT or local network restrictions. Connect both devices to Wi-Fi, and on Android 17+ ensure Nearby devices permission is allowed on both phones.</string>
+    <string name="viewer_local_network_denied_desc">Nearby devices permission is disabled on this device. Android 17 requires Nearby devices access to stream directly over the same Wi-Fi network. Open Settings to enable it and retry.</string>
     <string name="viewer_connecting_to_title">Connecting to %1$s</string>
     <string name="viewer_usually_connects_in">Usually connects in ~%1$ss</string>
     <string name="viewer_step_network_active">Connecting to network...</string>
@@ -156,6 +157,8 @@
     <string name="viewer_pairing_title">Scan Camera QR Code</string>
     <string name="viewer_pairing_align_qr">Align QR code within the frame to pair</string>
     <string name="viewer_pairing_invalid_qr">Invalid CamMonitor QR code format</string>
+    <string name="viewer_pairing_version_mismatch">Incompatible version. Please update both devices to CamMonitor 2.0+.</string>
+    <string name="viewer_pairing_pubkey_mismatch">Security alert: This camera ID is already paired with a different key. Unpair it first.</string>
     <string name="viewer_pairing_connecting_broker">Valid QR detected. Connecting to signaling broker...</string>
     <string name="viewer_pairing_broker_failed">Broker connection failed. Retrying...</string>
     <string name="viewer_pairing_authenticating">Authenticating with %1$s...</string>
@@ -227,6 +230,7 @@
     <string name="permission_camera_reason">Camera: Required to stream video and scan pairing QR codes.</string>
     <string name="permission_audio_reason">Microphone: Required for 2-way audio intercom.</string>
     <string name="permission_notification_reason">Notifications: Required to keep camera monitoring running in the background.</string>
+    <string name="permission_local_network_reason">Nearby devices: Required on Android 17+ for direct Wi-Fi P2P video streaming between paired devices on the same network.</string>
     <string name="permission_open_settings">Open Settings</string>
     <string name="permission_grant">Grant</string>
 

@@ -25,6 +25,7 @@ import java.util.Date
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.QrCodeScanner
 import com.a0soft.gphone.camonitor.data.security.SecurityRepository
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -34,12 +35,14 @@ fun ManageDevicesScreen(
     onBack: () -> Unit
 ) {
     val securityRepo = remember { CamMonitorApp.instance.securityRepository }
+    val signalingClient = remember { CamMonitorApp.instance.signalingClient }
+    val coroutineScope = rememberCoroutineScope()
     var pairedList by remember { mutableStateOf(securityRepo.getPairedDevices()) }
     var deviceToRevoke by remember { mutableStateOf<PairedDevice?>(null) }
     var showPairOptionsDialog by remember { mutableStateOf(false) }
 
-    val canPairViewer = pairedList.count { it.role != "CAMERA" } < SecurityRepository.MAX_PAIRED_VIEWERS
-    val canPairCamera = pairedList.count { it.role != "VIEWER" } < SecurityRepository.MAX_PAIRED_CAMERAS
+    val canPairViewer = pairedList.count { it.normalizedRole() == PairedDevice.ROLE_VIEWER } < SecurityRepository.MAX_PAIRED_VIEWERS
+    val canPairCamera = pairedList.count { it.normalizedRole() == PairedDevice.ROLE_CAMERA } < SecurityRepository.MAX_PAIRED_CAMERAS
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -150,9 +153,14 @@ fun ManageDevicesScreen(
                     onClick = {
                         revokePairedDevice(
                             deviceId = target.deviceId,
-                            removeRecord = securityRepo::removePairedDevice,
+                            removeRecord = { securityRepo.removePairedDevice(it, target.normalizedRole()) },
                             closePeer = { CamMonitorApp.instance.webRtcManager.closePeer(it) }
                         )
+                        coroutineScope.launch {
+                            try {
+                                signalingClient.refreshSubscriptions()
+                            } catch (_: Exception) {}
+                        }
                         pairedList = securityRepo.getPairedDevices()
                         deviceToRevoke = null
                     }

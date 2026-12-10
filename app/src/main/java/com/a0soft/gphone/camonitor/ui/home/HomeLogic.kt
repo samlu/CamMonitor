@@ -153,4 +153,11 @@ object CameraConnectionHistory {
             remove(KEY_PREFIX + deviceId)
         }
     }
+
+    fun clearAll(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit {
+            prefs.all.keys.filter { it.startsWith(KEY_PREFIX) }.forEach { remove(it) }
+        }
+    }
 }

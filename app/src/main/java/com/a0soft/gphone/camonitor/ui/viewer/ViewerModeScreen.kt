@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,17 +49,25 @@ import com.a0soft.gphone.camonitor.CamMonitorApp
 import com.a0soft.gphone.camonitor.R
 import com.a0soft.gphone.camonitor.data.model.ControlCommand
 import com.a0soft.gphone.camonitor.data.model.NightModeSetting
+import com.a0soft.gphone.camonitor.data.model.PairedDevice
 import com.a0soft.gphone.camonitor.data.model.SignalingMessage
 import com.a0soft.gphone.camonitor.data.model.ViewerConnectionProgress
 import com.a0soft.gphone.camonitor.data.model.ViewerConnectionStep
 import com.a0soft.gphone.camonitor.data.security.CryptoUtils
+import com.a0soft.gphone.camonitor.data.security.ProtocolV2
+import com.a0soft.gphone.camonitor.data.signaling.MqttSignalingClient
 import com.a0soft.gphone.camonitor.log.AppLogger
+import com.a0soft.gphone.camonitor.service.CameraMonitorService
 import com.a0soft.gphone.camonitor.ui.common.AudioRoutingManager
 import com.a0soft.gphone.camonitor.ui.home.CameraConnectionHistory
+import com.a0soft.gphone.camonitor.ui.home.sanitizeDeviceName
 import com.a0soft.gphone.camonitor.ui.common.BatteryHelper
 import com.a0soft.gphone.camonitor.ui.common.BatteryInfo
 import com.a0soft.gphone.camonitor.ui.theme.StatusLive
 import androidx.compose.ui.text.font.FontWeight
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -168,6 +177,7 @@ fun ViewerModeScreen(
     var showMicPermissionDialog by remember { mutableStateOf(false) }
     var isMicPermanentlyDenied by remember { mutableStateOf(false) }
     var reconnectTrigger by remember { mutableIntStateOf(0) }
+    var preferredBrokerOverride by remember { mutableStateOf<String?>(null) }
 
     fun checkIsMicPermanentlyDenied(): Boolean {
         val hasRequested = prefs.getBoolean("has_requested_${Manifest.permission.RECORD_AUDIO}", false)
@@ -189,15 +199,24 @@ fun ViewerModeScreen(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    var hadMicPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 if (hasMic) {
                     showMicPermissionDialog = false
-                    if (!webRtcManager.isViewerAudioTrackActive) {
+                    if (!hadMicPermission && !webRtcManager.isViewerAudioTrackActive) {
                         reconnectTrigger++
                     }
+                    hadMicPermission = true
+                } else {
+                    hadMicPermission = false
                 }
             }
         }
@@ -213,16 +232,30 @@ fun ViewerModeScreen(
     var surfaceRenderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
     var isUserExited by remember { mutableStateOf(false) }
 
-    fun exitViewer() {
-        isUserExited = true
+    fun cleanupViewerResources() {
         webRtcManager.stopViewerAudioCapture()
         AudioRoutingManager.restoreNormalMode(context)
-        webRtcManager.closeAll()
-        coroutineScope.launch {
+        if (CameraMonitorService.isRunning) {
+            targetCamera?.deviceId?.let { webRtcManager.closePeer(it) }
+        } else {
+            webRtcManager.closeAll()
+        }
+        val keepConnected = CameraMonitorService.isRunning
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                signalingClient.stopListening()
+                if (keepConnected) {
+                    signalingClient.refreshSubscriptions()
+                } else {
+                    signalingClient.stopListening()
+                }
             } catch (_: Exception) {}
         }
+    }
+
+    fun exitViewer() {
+        if (isUserExited) return
+        isUserExited = true
+        cleanupViewerResources()
         onExitViewerMode()
     }
 
@@ -275,8 +308,14 @@ fun ViewerModeScreen(
             typicalConnectMs = securityRepo.getTypicalConnectDurationMs(targetCamera.deviceId)
         )
 
-        AppLogger.i("ViewerMode", "Starting WebRTC connection to camera: ${targetCamera.name} (${targetCamera.deviceId}) (trigger=$reconnectTrigger)")
-        val isMqttListening = signalingClient.startListening()
+        val attemptSid = CryptoUtils.generateSessionId()
+        val brokerToUse = preferredBrokerOverride ?: targetCamera.broker
+        AppLogger.i("ViewerMode", "Starting WebRTC connection to camera: ${targetCamera.name} (${targetCamera.deviceId}) (trigger=$reconnectTrigger, sid=$attemptSid, broker=${brokerToUse ?: "default"})")
+        val isMqttListening = if (preferredBrokerOverride != null) {
+            signalingClient.forceReconnect(brokerToUse)
+        } else {
+            signalingClient.startListening(brokerToUse)
+        }
         val afterMqttTime = System.currentTimeMillis()
         val step1Dur = (afterMqttTime - stepStartTimeMs).coerceAtLeast(50L)
         stepStartTimeMs = afterMqttTime
@@ -286,20 +325,19 @@ fun ViewerModeScreen(
             attempt = 1,
             remainingTimeoutSec = ViewerConnectionProgress.DEFAULT_TIMEOUT_SEC
         )
-        AppLogger.i("ViewerMode", "Signaling client startListening completed (connected=$isMqttListening, step1=${step1Dur}ms)")
-
-        val remotePubKey = CryptoUtils.publicKeyFromBase64(targetCamera.publicKeyBase64)
-        val sharedKey = CryptoUtils.deriveEcdhKey(securityRepo.getKeyPair().private, remotePubKey)
+        AppLogger.i("ViewerMode", "Signaling client startListening completed (connected=$isMqttListening, step1=${step1Dur}ms, activeBroker=${signalingClient.activeBrokerHostFlow.value})")
 
         val localIceCandidates = java.util.concurrent.CopyOnWriteArrayList<IceCandidate>()
 
         val pc = webRtcManager.createPeerConnection(targetCamera.deviceId) { candidate ->
             val typeMatch = Regex("typ\\s+(\\w+)").find(candidate.sdp)?.groupValues?.getOrNull(1) ?: "unknown"
             AppLogger.d("ViewerMode", "Forwarding local ICE candidate to camera: mid=${candidate.sdpMid}, type=$typeMatch")
-            localIceCandidates.add(candidate)
-            val iceMsg = SignalingMessage.IceCandidate(candidate.sdpMid, candidate.sdpMLineIndex, candidate.sdp)
+            if (localIceCandidates.size < ProtocolV2.MAX_ICE_CANDIDATES_PER_PEER) {
+                localIceCandidates.add(candidate)
+            }
+            val iceMsg = SignalingMessage.IceCandidate(candidate.sdpMid, candidate.sdpMLineIndex, candidate.sdp, sid = attemptSid)
             effectScope.launch {
-                val sent = signalingClient.sendSignalingMessage(targetCamera.deviceId, iceMsg, sharedKey)
+                val sent = signalingClient.sendPairedMessage(targetCamera, iceMsg)
                 AppLogger.d("ViewerMode", "Sent ICE candidate to camera (success=$sent, mid=${candidate.sdpMid})")
             }
         } ?: run {
@@ -343,10 +381,10 @@ fun ViewerModeScreen(
                                 val setElapsed = System.currentTimeMillis() - startTime
                                 AppLogger.i("ViewerMode", "Local Offer set successfully (+${setElapsed}ms), transmitting to camera: ${targetCamera.deviceId}")
                                 localOfferDesc.set(desc)
-                                val offerMsg = SignalingMessage.Offer(desc.description)
+                                val offerMsg = SignalingMessage.Offer(desc.description, sid = attemptSid)
                                 effectScope.launch {
-                                    val sent = signalingClient.sendSignalingMessage(targetCamera.deviceId, offerMsg, sharedKey)
-                                    AppLogger.i("ViewerMode", "Transmitted initial Offer to camera (success=$sent)")
+                                    val sent = signalingClient.sendPairedMessage(targetCamera, offerMsg)
+                                    AppLogger.i("ViewerMode", "Transmitted initial Offer to camera (success=$sent, sid=$attemptSid)")
                                 }
                             } catch (t: Throwable) {
                                 AppLogger.e("ViewerMode", "Error in setLocalDescription.onSetSuccess", t)
@@ -382,7 +420,13 @@ fun ViewerModeScreen(
                 connectionState = ViewerConnectionState.CameraTimeout(ViewerConnectionProgress.DEFAULT_TIMEOUT_SEC)
                 delay(10.seconds)
                 if (isActive && !isUserExited && connectionState is ViewerConnectionState.CameraTimeout) {
-                    AppLogger.i("ViewerMode", "Auto-retrying after CameraTimeout...")
+                    val altBroker = MqttSignalingClient.alternateBrokerHost(signalingClient.activeBrokerHostFlow.value)
+                    if (altBroker != null) {
+                        preferredBrokerOverride = altBroker
+                        AppLogger.i("ViewerMode", "Auto-retrying after CameraTimeout on alternate broker: $altBroker")
+                    } else {
+                        AppLogger.i("ViewerMode", "Auto-retrying after CameraTimeout...")
+                    }
                     reconnectTrigger++
                 }
             }
@@ -400,13 +444,13 @@ fun ViewerModeScreen(
                     val elapsed = System.currentTimeMillis() - startTime
                     val candidatesSnapshot = ArrayList(localIceCandidates)
                     AppLogger.i("ViewerMode", "Waiting for camera answer (+${elapsed}ms); re-transmitting Offer (attempt #$attempt/${ViewerConnectionProgress.DEFAULT_MAX_ATTEMPTS}) and ${candidatesSnapshot.size} local ICE candidates...")
-                    val offerMsg = SignalingMessage.Offer(offer.description)
-                    val sent = signalingClient.sendSignalingMessage(targetCamera.deviceId, offerMsg, sharedKey)
+                    val offerMsg = SignalingMessage.Offer(offer.description, sid = attemptSid)
+                    val sent = signalingClient.sendPairedMessage(targetCamera, offerMsg)
                     AppLogger.i("ViewerMode", "Re-transmitted Offer (attempt #$attempt, sent=$sent)")
                     candidatesSnapshot.forEach { cand ->
                         launch {
-                            val iceMsg = SignalingMessage.IceCandidate(cand.sdpMid, cand.sdpMLineIndex, cand.sdp)
-                            val candSent = signalingClient.sendSignalingMessage(targetCamera.deviceId, iceMsg, sharedKey)
+                            val iceMsg = SignalingMessage.IceCandidate(cand.sdpMid, cand.sdpMLineIndex, cand.sdp, sid = attemptSid)
+                            val candSent = signalingClient.sendPairedMessage(targetCamera, iceMsg)
                             AppLogger.d("ViewerMode", "Re-transmitted candidate to camera (success=$candSent, mid=${cand.sdpMid})")
                         }
                     }
@@ -417,23 +461,32 @@ fun ViewerModeScreen(
             }
         }
 
-        // Observe incoming messages
+        // Observe incoming messages (strictly gated by senderId + current attemptSid)
         signalingClient.incomingMessages.collect { (senderId, msg) ->
             if (senderId == targetCamera.deviceId) {
                 when (msg) {
                     is SignalingMessage.CameraWaking -> {
+                        if (msg.sid != attemptSid) return@collect
                         val elapsed = System.currentTimeMillis() - startTime
                         AppLogger.i("ViewerMode", "Received CameraWaking ACK from camera (+${elapsed}ms)")
                         msg.cameraName?.let { newName ->
-                            cameraName = newName
+                            val sanitized = sanitizeDeviceName(newName).ifEmpty { cameraName }
+                            cameraName = sanitized
                         }
                         connectionProgress = connectionProgress.copy(isCameraWakingUp = true)
                     }
                     is SignalingMessage.Answer -> {
+                        if (msg.sid != attemptSid) return@collect
                         val now = System.currentTimeMillis()
                         val elapsed = now - startTime
                         val step2Dur = (now - stepStartTimeMs).coerceAtLeast(50L)
                         stepStartTimeMs = now
+                        securityRepo.updatePairedDeviceBroker(
+                            targetCamera.deviceId,
+                            PairedDevice.ROLE_CAMERA,
+                            signalingClient.activeBrokerHostFlow.value
+                        )
+                        preferredBrokerOverride = null
                         connectionProgress = connectionProgress.copy(
                             currentStep = ViewerConnectionStep.ESTABLISHING_LINK,
                             step2DurationMs = step2Dur,
@@ -441,10 +494,10 @@ fun ViewerModeScreen(
                         )
                         AppLogger.i("ViewerMode", "Received remote Answer from camera (+${elapsed}ms, step2=${step2Dur}ms, SDP size=${msg.sdp.length} chars). Applying to PeerConnection...")
                         msg.cameraName?.let { newName ->
-                            val sanitized = newName.trim().take(32).filter { !it.isISOControl() }.ifEmpty { targetCamera.name }
+                            val sanitized = sanitizeDeviceName(newName).ifEmpty { targetCamera.name }
                             cameraName = sanitized
-                            val existing = securityRepo.getPairedDevice(targetCamera.deviceId) ?: targetCamera
-                            securityRepo.addPairedDevice(existing.copy(name = sanitized))
+                            val existing = securityRepo.getPairedDevice(targetCamera.deviceId, PairedDevice.ROLE_CAMERA) ?: targetCamera
+                            securityRepo.addPairedDevice(existing.copy(name = sanitized, role = PairedDevice.ROLE_CAMERA))
                             AppLogger.i("ViewerMode", "Updated paired camera name from Answer to: $sanitized")
                         }
                         msg.fps?.let { newFps ->
@@ -471,8 +524,8 @@ fun ViewerModeScreen(
                                     effectScope.launch {
                                         candidatesSnapshot.forEach { cand ->
                                             launch {
-                                                val iceMsg = SignalingMessage.IceCandidate(cand.sdpMid, cand.sdpMLineIndex, cand.sdp)
-                                                val candSent = signalingClient.sendSignalingMessage(targetCamera.deviceId, iceMsg, sharedKey)
+                                                val iceMsg = SignalingMessage.IceCandidate(cand.sdpMid, cand.sdpMLineIndex, cand.sdp, sid = attemptSid)
+                                                val candSent = signalingClient.sendPairedMessage(targetCamera, iceMsg)
                                                 AppLogger.d("ViewerMode", "Sent candidate on answer to camera (success=$candSent, mid=${cand.sdpMid})")
                                             }
                                         }
@@ -487,17 +540,20 @@ fun ViewerModeScreen(
                         }, answerDesc)
                     }
                     is SignalingMessage.IceCandidate -> {
+                        if (msg.sid != attemptSid) return@collect
                         val typeMatch = Regex("typ\\s+(\\w+)").find(msg.sdp)?.groupValues?.getOrNull(1) ?: "unknown"
                         AppLogger.d("ViewerMode", "Received remote ICE candidate from camera: mid=${msg.sdpMid}, index=${msg.sdpMLineIndex}, type=$typeMatch")
                         val candidate = IceCandidate(msg.sdpMid, msg.sdpMLineIndex, msg.sdp)
                         webRtcManager.addRemoteIceCandidate(targetCamera.deviceId, candidate)
                     }
                     is SignalingMessage.Reject -> {
+                        if (msg.sid != attemptSid) return@collect
                         val elapsed = System.currentTimeMillis() - startTime
-                        AppLogger.w("ViewerMode", "Camera rejected connection (+${elapsed}ms): ${msg.reason}")
+                        val sanitizedReason = sanitizeDeviceName(msg.reason, maxCodePoints = 64).ifEmpty { "REJECTED" }
+                        AppLogger.w("ViewerMode", "Camera rejected connection (+${elapsed}ms): $sanitizedReason")
                         retryJob.cancel()
                         countdownJob.cancel()
-                        connectionState = ViewerConnectionState.Rejected(msg.reason)
+                        connectionState = ViewerConnectionState.Rejected(sanitizedReason)
                     }
                     else -> {}
                 }
@@ -510,12 +566,12 @@ fun ViewerModeScreen(
         webRtcManager.dataChannelCommands.collect { (peerId, cmd) ->
             when (cmd) {
                 is ControlCommand.Rename -> {
-                    val sanitized = cmd.name.trim().take(32).filter { !it.isISOControl() }.ifEmpty { cameraName }
+                    val sanitized = sanitizeDeviceName(cmd.name).ifEmpty { cameraName }
                     cameraName = sanitized
                     // Update local storage
-                    val existing = securityRepo.getPairedDevice(peerId) ?: targetCamera
+                    val existing = securityRepo.getPairedDevice(peerId, PairedDevice.ROLE_CAMERA) ?: targetCamera
                     if (existing != null) {
-                        securityRepo.addPairedDevice(existing.copy(name = sanitized))
+                        securityRepo.addPairedDevice(existing.copy(name = sanitized, role = PairedDevice.ROLE_CAMERA))
                         AppLogger.i("ViewerMode", "Updated paired camera name from DataChannel to: $sanitized")
                     }
                 }
@@ -602,7 +658,16 @@ fun ViewerModeScreen(
                 PeerConnection.PeerConnectionState.FAILED -> {
                     connectionState = ViewerConnectionState.Failed
                     hasSymmetricNatError = true
-                    AppLogger.e("ViewerMode", "WebRTC connection failed (potential symmetric NAT traversal failure)")
+                    val localNetDenied = Build.VERSION.SDK_INT >= 37 &&
+                        ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.ACCESS_LOCAL_NETWORK
+                        ) != PackageManager.PERMISSION_GRANTED
+                    if (localNetDenied) {
+                        AppLogger.e("ViewerMode", "WebRTC connection failed: Android 17 ACCESS_LOCAL_NETWORK permission is denied")
+                    } else {
+                        AppLogger.e("ViewerMode", "WebRTC connection failed (potential symmetric NAT traversal failure or peer local network permission denied)")
+                    }
                 }
                 PeerConnection.PeerConnectionState.DISCONNECTED -> {
                     connectionState = ViewerConnectionState.Disconnected
@@ -1146,7 +1211,16 @@ fun ViewerModeScreen(
                         textAlign = TextAlign.Center
                     )
                     Button(
-                        onClick = { reconnectTrigger++ },
+                        onClick = {
+                            if (isTimeout) {
+                                val altBroker = MqttSignalingClient.alternateBrokerHost(signalingClient.activeBrokerHostFlow.value)
+                                if (altBroker != null) {
+                                    preferredBrokerOverride = altBroker
+                                    AppLogger.i("ViewerMode", "Manual reconnect after CameraTimeout switching to alternate broker: $altBroker")
+                                }
+                            }
+                            reconnectTrigger++
+                        },
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1157,20 +1231,43 @@ fun ViewerModeScreen(
             }
         }
 
-        // Symmetric NAT Error Dialog
+        // Symmetric NAT / Android 17 Local Network Permission Error Dialog
         if (hasSymmetricNatError) {
+            val isLocalNetworkPermissionDenied = Build.VERSION.SDK_INT >= 37 &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.ACCESS_LOCAL_NETWORK
+                ) != PackageManager.PERMISSION_GRANTED
             AlertDialog(
                 onDismissRequest = { hasSymmetricNatError = false },
                 title = { Text(stringResource(R.string.viewer_status_connection_failed)) },
                 text = {
-                    Text(stringResource(R.string.viewer_symmetric_nat_desc))
+                    Text(
+                        if (isLocalNetworkPermissionDenied) {
+                            stringResource(R.string.viewer_local_network_denied_desc)
+                        } else {
+                            stringResource(R.string.viewer_symmetric_nat_desc)
+                        }
+                    )
                 },
                 confirmButton = {
-                    TextButton(onClick = {
-                        hasSymmetricNatError = false
-                        exitViewer()
-                    }) {
-                        Text(stringResource(R.string.action_exit))
+                    if (isLocalNetworkPermissionDenied) {
+                        TextButton(onClick = {
+                            hasSymmetricNatError = false
+                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.fromParts("package", context.packageName, null)
+                            }
+                            context.startActivity(intent)
+                        }) {
+                            Text(stringResource(R.string.permission_open_settings))
+                        }
+                    } else {
+                        TextButton(onClick = {
+                            hasSymmetricNatError = false
+                            exitViewer()
+                        }) {
+                            Text(stringResource(R.string.action_exit))
+                        }
                     }
                 },
                 dismissButton = {
@@ -1221,15 +1318,19 @@ fun ViewerModeScreen(
     DisposableEffect(Unit) {
         AudioRoutingManager.routeToSpeaker(context, adjustVolume = isAudioEnabled)
         onDispose {
-            webRtcManager.stopViewerAudioCapture()
-            AudioRoutingManager.restoreNormalMode(context)
+            if (!isUserExited) {
+                cleanupViewerResources()
+            } else {
+                webRtcManager.stopViewerAudioCapture()
+                AudioRoutingManager.restoreNormalMode(context)
+            }
             surfaceRenderer?.let { renderer ->
                 surfaceRenderer = null
                 webRtcManager.detachRemoteRenderer(renderer)
                 try {
                     renderer.release()
                 } catch (e: Exception) {
-                    AppLogger.w("ViewerModeScreen", "Error releasing SurfaceViewRenderer in onDispose: ${e.message}")
+                    AppLogger.w("ViewerModeScreen", "Error releasing SurfaceViewRenderer in onRelease: ${e.message}")
                 }
             }
         }

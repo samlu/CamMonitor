@@ -3,7 +3,7 @@ import { createTranslator, resolveLocale } from "./i18n.js";
 import { logger } from "./logger.js";
 import {
   createQrWebcamScanner,
-  parsePairingInput,
+  parsePairingInputDetailed,
   runPairingHandshake,
   scrubPairHashFromUrl
 } from "./pairing.js";
@@ -63,7 +63,8 @@ function escapeHtml(s) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function applyTranslations() {
@@ -314,19 +315,19 @@ function renderCenterOverlay() {
 
   const typicalHtml =
     p.typicalConnectMs != null
-      ? `<div class="muted" style="font-size:0.84rem;">${escapeHtml(
+      ? `<div class="muted status-typical">${escapeHtml(
           t("viewer_usually_connects_in", { sec: formatDurationSec(p.typicalConnectMs) })
         )}</div>`
       : "";
 
-  const countdownHtml = shouldShowCountdown(p)
+  const showCountdown = shouldShowCountdown(p);
+  const countdownPct = Math.round(timeoutProgressFraction(p) * 100);
+  const countdownHtml = showCountdown
     ? `
-      <div class="muted" style="font-size:0.8rem;">${escapeHtml(
+      <div class="muted status-countdown">${escapeHtml(
         t("viewer_attempt_countdown", { attempt: p.attempt, max: p.maxAttempts, sec: p.remainingTimeoutSec })
       )}</div>
-      <div class="progress-track"><div class="progress-fill" style="width:${Math.round(
-        timeoutProgressFraction(p) * 100
-      )}%"></div></div>
+      <div class="progress-track"><div id="overlay-progress-fill" class="progress-fill"></div></div>
     `
     : "";
 
@@ -344,6 +345,10 @@ function renderCenterOverlay() {
       <button id="overlay-back-btn" class="btn-outline" type="button">${escapeHtml(t("action_back"))}</button>
     </div>
   `;
+  const fillEl = $("overlay-progress-fill");
+  if (fillEl) {
+    fillEl.style.width = `${countdownPct}%`;
+  }
   $("overlay-back-btn")?.addEventListener("click", () => exitViewer());
 }
 
@@ -395,6 +400,11 @@ async function renderHome() {
   const dismissed = await storage.getSetting("ios_pwa_banner_dismissed", false);
   const showBanner = !dismissed && detectIosSafariBanner();
   $("ios-pwa-banner").classList.toggle("hidden", !showBanner);
+
+  const ephemeralBanner = $("ephemeral-storage-banner");
+  if (ephemeralBanner) {
+    ephemeralBanner.classList.toggle("hidden", !storage.isEphemeral());
+  }
 }
 
 function openViewer(cam) {
@@ -581,6 +591,10 @@ function switchPairTab(tab) {
     qrScanner = createQrWebcamScanner({
       videoEl: $("qr-video"),
       onDetected: (payload) => startPairingFromPayload(payload),
+      onVersionMismatch: () => {
+        $("pair-error-msg").textContent = t("pair_version_mismatch");
+        $("pair-error-msg").classList.remove("hidden");
+      },
       onError: () => {
         $("pair-error-msg").textContent = t("pair_camera_error");
         $("pair-error-msg").classList.remove("hidden");
@@ -652,6 +666,7 @@ function openUnpairModal(cam) {
       await exitViewer();
     }
     await storage.deleteCamera(cam.deviceId);
+    await signaling.refreshSubscriptions().catch(() => {});
     $("unpair-modal").classList.add("hidden");
     await renderHome();
   };
@@ -661,18 +676,23 @@ function renderLogs() {
   const container = $("logs-container");
   if (!container) return;
   const list = logger.getEntries();
+  container.textContent = "";
   if (list.length === 0) {
-    container.innerHTML = `<span class="muted">${escapeHtml(t("logs_empty"))}</span>`;
+    const span = document.createElement("span");
+    span.className = "muted";
+    span.textContent = t("logs_empty");
+    container.appendChild(span);
     return;
   }
-  container.innerHTML = list
-    .map(
-      (e) =>
-        `<div class="log-${e.level}">[${escapeHtml(e.clock)} ${escapeHtml(e.rel)}] [${escapeHtml(
-          e.level
-        )}] [${escapeHtml(e.tag)}] ${escapeHtml(e.message)}</div>`
-    )
-    .join("");
+  const frag = document.createDocumentFragment();
+  for (const e of list) {
+    const row = document.createElement("div");
+    const safeLevel = ["DEBUG", "INFO", "WARN", "ERROR"].includes(e.level) ? e.level : "INFO";
+    row.className = `log-${safeLevel}`;
+    row.textContent = `[${e.clock} ${e.rel}] [${e.level}] [${e.tag}] ${e.message}`;
+    frag.appendChild(row);
+  }
+  container.appendChild(frag);
   container.scrollTop = container.scrollHeight;
 }
 
@@ -708,13 +728,14 @@ function wireEvents() {
   $("pair-tab-scan").addEventListener("click", () => switchPairTab("scan"));
   $("pair-tab-paste").addEventListener("click", () => switchPairTab("paste"));
   $("pair-paste-submit").addEventListener("click", () => {
-    const parsed = parsePairingInput($("pair-paste-input").value);
-    if (!parsed) {
-      $("pair-error-msg").textContent = t("pair_invalid_input");
+    const parsed = parsePairingInputDetailed($("pair-paste-input").value);
+    if (!parsed.ok) {
+      $("pair-error-msg").textContent =
+        parsed.reason === "VERSION_MISMATCH" ? t("pair_version_mismatch") : t("pair_invalid_input");
       $("pair-error-msg").classList.remove("hidden");
       return;
     }
-    startPairingFromPayload(parsed);
+    startPairingFromPayload(parsed.payload);
   });
 
   $("unpair-cancel-btn").addEventListener("click", () => $("unpair-modal").classList.add("hidden"));
@@ -899,12 +920,13 @@ async function bootstrap() {
   await renderHome();
 
   if (rawHash) {
-    const parsed = parsePairingInput(rawHash);
-    if (parsed) {
-      await startPairingFromPayload(parsed);
+    const parsed = parsePairingInputDetailed(rawHash);
+    if (parsed.ok) {
+      await startPairingFromPayload(parsed.payload);
     } else {
       openPairModal("paste");
-      $("pair-error-msg").textContent = t("pair_invalid_input");
+      $("pair-error-msg").textContent =
+        parsed.reason === "VERSION_MISMATCH" ? t("pair_version_mismatch") : t("pair_invalid_input");
       $("pair-error-msg").classList.remove("hidden");
     }
   }

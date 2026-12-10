@@ -123,6 +123,12 @@ button {
   line-height: 1.4;
 }
 
+.banner-warn {
+  background: rgba(255, 214, 0, 0.12);
+  border-color: rgba(255, 214, 0, 0.45);
+  color: var(--warn);
+}
+
 .banner-dismiss {
   color: var(--primary);
   font-weight: 600;
@@ -510,6 +516,18 @@ button {
   height: 100%;
   background: var(--primary);
   transition: width 0.3s linear;
+}
+
+.status-typical {
+  font-size: 0.84rem;
+}
+
+.status-countdown {
+  font-size: 0.8rem;
+}
+
+.modal-actions-spaced {
+  margin-top: 10px;
 }
 
 .hint-warn {

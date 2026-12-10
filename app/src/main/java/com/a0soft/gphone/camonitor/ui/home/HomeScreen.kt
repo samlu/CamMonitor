@@ -36,6 +36,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.a0soft.gphone.camonitor.R
 import com.a0soft.gphone.camonitor.data.model.PairedDevice
 import com.a0soft.gphone.camonitor.data.security.SecurityRepository
+import com.a0soft.gphone.camonitor.data.update.ReleaseChecker
 import com.a0soft.gphone.camonitor.log.AppLogger
 import com.a0soft.gphone.camonitor.ui.common.BatteryInfo
 import com.a0soft.gphone.camonitor.ui.common.LocaleHelper
@@ -74,7 +75,8 @@ fun HomeRoute(
         onDismissUpdate = viewModel::dismissUpdateBanner,
         onOpenReleaseUrl = { url ->
             try {
-                val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
+                val safeUrl = ReleaseChecker.sanitizeReleaseUrl(url)
+                val intent = Intent(Intent.ACTION_VIEW, safeUrl.toUri()).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(intent)

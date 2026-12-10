@@ -1,5 +1,6 @@
 package com.a0soft.gphone.camonitor.ui.pairing
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -7,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.PersistableBundle
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
@@ -32,10 +34,14 @@ import com.a0soft.gphone.camonitor.R
 import com.a0soft.gphone.camonitor.data.model.PairedDevice
 import com.a0soft.gphone.camonitor.data.model.PairingPayload
 import com.a0soft.gphone.camonitor.data.model.SignalingMessage
-import com.a0soft.gphone.camonitor.data.security.CryptoUtils
 import com.a0soft.gphone.camonitor.data.security.SecurityRepository
 import com.a0soft.gphone.camonitor.log.AppLogger
+import com.a0soft.gphone.camonitor.service.CameraMonitorService
 import com.a0soft.gphone.camonitor.ui.common.QrUtils
+import com.a0soft.gphone.camonitor.ui.home.sanitizeDeviceName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -48,6 +54,8 @@ fun CameraPairingScreen(
     onCancel: () -> Unit
 ) {
     val context = LocalContext.current
+    val activity = context as? Activity
+    val window = activity?.window
     val app = remember { CamMonitorApp.instance }
     val securityRepo = app.securityRepository
     val signalingClient = app.signalingClient
@@ -62,12 +70,16 @@ fun CameraPairingScreen(
 
     val cameraName = remember { securityRepo.getDeviceName() }
     val deviceId = remember { securityRepo.getDeviceId() }
+    val pkHash = remember { securityRepo.getDevicePublicKeyHash() }
+    val activeBroker by signalingClient.activeBrokerHostFlow.collectAsState()
 
-    val pairingUrl = remember(otp, deviceId, cameraName) {
+    val pairingUrl = remember(otp, deviceId, cameraName, pkHash, activeBroker) {
         PairingPayload(
             deviceId = deviceId,
             name = cameraName,
-            secret = otp
+            secret = otp,
+            pkHash = pkHash,
+            broker = activeBroker
         ).toPairingUrl()
     }
 
@@ -75,8 +87,17 @@ fun CameraPairingScreen(
         QrUtils.generateQrBitmap(pairingUrl, 512)
     }
 
+    // Block screenshots, screen recording, and Recents thumbnails while OTP QR is visible
+    DisposableEffect(window) {
+        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
     LaunchedEffect(otp) {
         linkCopied = false
+        signalingClient.refreshSubscriptions()
     }
 
     LaunchedEffect(linkCopied) {
@@ -92,33 +113,38 @@ fun CameraPairingScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            securityRepo.clearPairingOtp()
-            if (!isPairingSuccessful) {
-                coroutineScope.launch {
-                    try {
+            securityRepo.clearPairingContext()
+            val keepConnected = isPairingSuccessful || CameraMonitorService.isRunning
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                try {
+                    if (keepConnected) {
+                        signalingClient.refreshSubscriptions()
+                    } else {
                         signalingClient.stopListening()
-                    } catch (_: Exception) {}
-                }
+                    }
+                } catch (_: Exception) {}
             }
         }
     }
 
-    // OTP 5-minute countdown timer (repeats continuously while screen is active)
+    // OTP 5-minute countdown timer (repeats continuously while screen is active & unconsumed)
     LaunchedEffect(Unit) {
         while (isActive) {
             while (secondsLeft > 0) {
                 delay(1.seconds)
                 secondsLeft--
             }
-            // Regenerate OTP if expired and restart 5-minute countdown
-            otp = securityRepo.generatePairingOtp()
-            secondsLeft = 300
+            if (confirmedDeviceId == null) {
+                otp = securityRepo.generatePairingOtp()
+                secondsLeft = 300
+            }
         }
     }
 
-    // Listen for incoming PAIR_REQUEST over MQTT
+    // Listen for incoming v2 PAIR_REQUEST over opaque ephemeral pairing topic
     LaunchedEffect(Unit) {
         signalingClient.startListening()
+        signalingClient.refreshSubscriptions()
         signalingClient.incomingMessages.collect { (senderId, msg) ->
             if (msg is SignalingMessage.PairRequest) {
                 if (senderId != msg.pbDeviceId) {
@@ -130,44 +156,46 @@ fun CameraPairingScreen(
                     paName = cameraName,
                     paPublicKeyBase64 = securityRepo.getDevicePublicKeyBase64()
                 )
-                val otpKey = CryptoUtils.hkdfSha256(
-                    otp.toByteArray(Charsets.UTF_8),
-                    ByteArray(0),
-                    "CamMonitor-OTP".toByteArray(),
-                    32
-                )
-                if (confirmedDeviceId == msg.pbDeviceId) {
-                    // Retransmit PAIR_CONFIRM immediately on retry
-                    val sent = signalingClient.sendSignalingMessage(msg.pbDeviceId, confirm, otpKey)
-                    AppLogger.i("CameraPairing", "Retransmitted PAIR_CONFIRM to ${msg.pbDeviceId} upon retry (sent=$sent)")
+                // Strict single-use OTP lock: once consumed by the first viewer, only retransmit to that same deviceId
+                val lockedDeviceId = confirmedDeviceId
+                if (lockedDeviceId != null) {
+                    if (lockedDeviceId == msg.pbDeviceId) {
+                        val sent = signalingClient.sendPairConfirm(msg.pbDeviceId, otp, confirm)
+                        AppLogger.i("CameraPairing", "Retransmitted PAIR_CONFIRM to ${msg.pbDeviceId} upon retry (sent=$sent)")
+                    } else {
+                        AppLogger.w("CameraPairing", "Rejected PAIR_REQUEST from ${msg.pbDeviceId}: OTP already consumed by $lockedDeviceId")
+                    }
                     return@collect
                 }
-                AppLogger.i("CameraPairing", "Received PAIR_REQUEST from ${msg.pbName} ($senderId)")
-                val existing = securityRepo.getPairedDevice(msg.pbDeviceId)
+
+                AppLogger.i("CameraPairing", "Received v2 PAIR_REQUEST from ${msg.pbName} ($senderId)")
+                val existing = securityRepo.getPairedDevice(msg.pbDeviceId, PairedDevice.ROLE_VIEWER)
                 if (existing != null && existing.publicKeyBase64 != msg.pbPublicKeyBase64) {
                     AppLogger.w("CameraPairing", "PairRequest rejected: deviceId ${msg.pbDeviceId} already paired with different credentials")
                     return@collect
                 }
-                val sanitizedName = msg.pbName.trim().take(32).filter { !it.isISOControl() }.ifEmpty { "Viewer" }
+                val sanitizedName = sanitizeDeviceName(msg.pbName).ifEmpty { "Viewer" }
                 val newViewer = PairedDevice(
                     deviceId = msg.pbDeviceId,
                     name = sanitizedName,
                     publicKeyBase64 = msg.pbPublicKeyBase64,
                     pairedTimestamp = System.currentTimeMillis(),
-                    role = "VIEWER"
+                    role = PairedDevice.ROLE_VIEWER,
+                    broker = activeBroker
                 )
                 val added = securityRepo.addPairedDevice(newViewer, maxLimit = SecurityRepository.MAX_PAIRED_VIEWERS)
                 if (added) {
                     confirmedDeviceId = msg.pbDeviceId
-                    val sent = signalingClient.sendSignalingMessage(msg.pbDeviceId, confirm, otpKey)
+                    val sent = signalingClient.sendPairConfirm(msg.pbDeviceId, otp, confirm)
                     if (sent) {
-                        AppLogger.i("CameraPairing", "PAIR_CONFIRM transmitted successfully to ${msg.pbDeviceId}")
+                        AppLogger.i("CameraPairing", "v2 PAIR_CONFIRM transmitted successfully to ${msg.pbDeviceId}")
                     }
+                    signalingClient.refreshSubscriptions()
                     if (!isNavigatingSuccess) {
                         isNavigatingSuccess = true
                         isPairingSuccessful = true
                         coroutineScope.launch {
-                            delay(4.seconds) // Ample retry window for viewer while servicing retries concurrently
+                            delay(4.seconds) // Retry window strictly bound to confirmedDeviceId
                             onPairingSuccess()
                         }
                     }
@@ -337,7 +365,7 @@ fun CameraPairingScreen(
 
             OutlinedButton(
                 onClick = {
-                    securityRepo.clearPairingOtp()
+                    securityRepo.clearPairingContext()
                     onCancel()
                 }
             ) {

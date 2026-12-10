@@ -12,7 +12,7 @@ CamMonitor turns your spare Android phone into a private, zero-account home secu
 ## Key Features
 
 - **Zero-Account Setup:** No signups, passwords, or cloud accounts. Pairing is completed instantly via an encrypted one-time QR code.
-- **Strict End-to-End Security:** P2P connection encrypted with ECDSA device keys and AES-256-GCM. Only paired devices can access your camera feed.
+- **Strict End-to-End Security (Protocol v2):** P2P media and signaling are encrypted with NIST P-256 ECDSA/ECDH keys, RFC 5869 HKDF directional AES-256-GCM keys, and daily-rotating opaque signaling topics so no device UUIDs or app prefixes appear on public brokers. QR pairing screens block screenshots (`FLAG_SECURE`) and pin the camera's public-key fingerprint (`pkHash`).
 - **Dual Device Roles & Web Viewer:**
   - **Camera Mode:** Runs on an Android phone used as the camera (captures 720p HD video and audio).
   - **Viewer Mode (Android & Web Browser / iPhone):** Monitor the live feed from your daily Android phone, or directly from **iPhone/iPad Safari (PWA)**, **Desktop (Windows / macOS / Linux)**, or **Android browsers** via the static [**CamMonitor Web Viewer**](https://samlu.github.io/CamMonitor/viewer/) with zero cloud accounts or App Store install.
@@ -39,7 +39,7 @@ CamMonitor turns your spare Android phone into a private, zero-account home secu
 
 ### Android App (Camera & Viewer)
 - **Operating System:** Android 9.0 (Pie / API 28) or higher.
-- **Permissions:** Camera, Microphone, and Notifications (Android 13+).
+- **Permissions:** Camera, Microphone, Notifications (Android 13+), and Nearby devices (Android 17+).
 - **Network:** Active Wi-Fi or mobile data connection. Works on local Wi-Fi (LAN) and over the Internet (WAN).
 
 ### Browser-Based Web Viewer (Viewer Only)
@@ -71,12 +71,15 @@ CamMonitor is distributed as a standalone APK via GitHub Releases with no Google
 3. **Grant Permissions**:
    - On first launch, grant **Camera** and **Microphone** permissions (required for video streaming and push-to-talk talkback).
    - On Android 13+, allow **Notifications** (required for the background streaming foreground service and release update alerts).
+   - On Android 17+, allow **Nearby devices** (required on both Camera and Viewer phones for direct Wi-Fi P2P streaming on the same local network).
 
 *(Developers can also install directly via ADB: `adb install -r Camonitor-vX.Y.Z.apk`)*
 
 ---
 
 ## Getting Started
+
+> **Upgrading from v1.x to v2.0.0+:** CamMonitor v2.0.0 introduces a breaking security protocol upgrade (Protocol v2). Update both your Camera and Viewer devices to v2.0.0+ (and reload the Web Viewer). Upgrading automatically clears legacy v1 pairings and rotates device identity keys so you can re-pair once securely.
 
 ### 1. One-Time Pairing
 
@@ -158,7 +161,9 @@ To prevent spare phones from overheating, battery degradation/swelling, and shor
 ## Privacy & Security
 
 - **No Video Relaying:** Media streams directly peer-to-peer between your phones via WebRTC.
-- **End-to-End Encryption:** Audio, video, and control signals are protected by DTLS-SRTP and AES-GCM encryption.
+- **End-to-End Encryption (Protocol v2):** Audio, video, and control signals are protected by DTLS-SRTP and directional AES-256-GCM + ECDSA P-256 signatures with canonical AAD and session IDs.
+- **Opaque Public Signaling:** Signaling uses daily-rotating HMAC-derived opaque topics (`<2hex>/<30hex>`), random MQTT client IDs, and zero-UUID outer envelopes with automatic HiveMQ / EMQX TLS failover—preventing passive enumeration on public brokers.
+- **Pairing & Storage Hardening:** QR pairing pins the camera's public-key hash (`pkHash`), disables screenshots (`FLAG_SECURE`), blocks cloud backup/device transfer of keys and logs, and fails closed to memory-only storage if secure storage is unavailable.
 - **Zero Cloud Footprint:** No credentials, tokens, or recordings are sent to or stored on any server.
 
 ---

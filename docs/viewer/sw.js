@@ -1,4 +1,4 @@
-const CACHE_NAME = "cammonitor-viewer-v6";
+const CACHE_NAME = "cammonitor-viewer-v7";
 const APP_SHELL_URLS = [
   "./",
   "./index.html",
@@ -7,8 +7,8 @@ const APP_SHELL_URLS = [
   "./icons/icon-180.png",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
-  "./vendor/mqtt.min.js",
-  "./vendor/jsQR.js",
+  "./vendor/mqtt.min.js?v=5.16.1",
+  "./vendor/jsQR.js?v=1.4.0",
   "./src/config.js",
   "./src/app.js",
   "./src/crypto.js",

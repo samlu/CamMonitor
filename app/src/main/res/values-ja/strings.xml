@@ -117,7 +117,8 @@
     <string name="cd_audio_playback_off">音声再生オフ</string>
     <string name="viewer_reconnect_prompt">カメラとの接続が切れました。自動で再接続中です。今すぐ再試行するにはタップしてください。</string>
     <string name="viewer_reconnect_now">今すぐ再接続</string>
-    <string name="viewer_symmetric_nat_desc">通信事業者の Symmetric NAT のため、P2P の直接接続に失敗しました。デバイスを Wi-Fi または同じローカルネットワークに接続してください。</string>
+    <string name="viewer_symmetric_nat_desc">通信事業者の Symmetric NAT またはローカルネットワーク制限により P2P 直接接続に失敗しました。両方のデバイスを Wi-Fi に接続し、Android 17 以降では両端末で「付近のデバイス」権限を許可してください。</string>
+    <string name="viewer_local_network_denied_desc">このデバイスで「付近のデバイス」権限が拒否されています。Android 17 以降で同じ Wi-Fi 上の P2P 映像配信を行うには「付近のデバイス」権限が必要です。設定を開いて許可してから再試行してください。</string>
     <string name="viewer_connecting_to_title">%1$s に接続中</string>
     <string name="viewer_usually_connects_in">通常は約 %1$s秒で接続します</string>
     <string name="viewer_step_network_active">ネットワークに接続しています...</string>
@@ -156,6 +157,8 @@
     <string name="viewer_pairing_title">カメラの QR コードをスキャン</string>
     <string name="viewer_pairing_align_qr">QR コードを枠内に合わせてペアリングします</string>
     <string name="viewer_pairing_invalid_qr">CamMonitor の QR コードの形式が正しくありません</string>
+    <string name="viewer_pairing_version_mismatch">バージョンに互換性がありません。両方の端末を CamMonitor 2.0 以降にアップデートしてください。</string>
+    <string name="viewer_pairing_pubkey_mismatch">セキュリティ警告: このカメラ ID は別の鍵と紐付けられています。先に解除してください。</string>
     <string name="viewer_pairing_connecting_broker">有効な QR コードを検出しました。シグナリングブローカーに接続しています...</string>
     <string name="viewer_pairing_broker_failed">ブローカーへの接続に失敗しました。再試行しています...</string>
     <string name="viewer_pairing_authenticating">%1$s と認証しています...</string>
@@ -227,6 +230,7 @@
     <string name="permission_camera_reason">カメラ: 映像の配信とペアリング用 QR コードのスキャンに必要です。</string>
     <string name="permission_audio_reason">マイク: 双方向の音声インターホンに必要です。</string>
     <string name="permission_notification_reason">通知: カメラの監視をバックグラウンドで継続するために必要です。</string>
+    <string name="permission_local_network_reason">付近のデバイス: Android 17 以降で同じ Wi-Fi 上のペアリング済み端末同士が P2P 映像配信を行うために必要です。</string>
     <string name="permission_open_settings">設定を開く</string>
     <string name="permission_grant">許可する</string>
 

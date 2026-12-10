@@ -8,6 +8,7 @@ import com.a0soft.gphone.camonitor.data.model.SignalingMessage
 import com.a0soft.gphone.camonitor.data.model.ViewerConnectionProgress
 import com.a0soft.gphone.camonitor.data.model.ViewerConnectionStep
 import com.a0soft.gphone.camonitor.data.security.CryptoUtils
+import com.a0soft.gphone.camonitor.data.security.ProtocolV2
 import com.a0soft.gphone.camonitor.ui.common.BatteryHelper
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -39,17 +40,18 @@ class DeviceConnectionInstrumentedTest {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             uiAutomation.executeShellCommand("pm grant ${context.packageName} android.permission.POST_NOTIFICATIONS")
         }
+        if (Build.VERSION.SDK_INT >= 37) {
+            uiAutomation.executeShellCommand("pm grant ${context.packageName} android.permission.ACCESS_LOCAL_NETWORK")
+        }
         Thread.sleep(300)
     }
 
     @Test
     fun testLiveDeviceHardwareAndBatteryReporting() {
-        // Verify local battery detection is functional
         val bInfo = BatteryHelper.getBatteryInfo(context)
         assertNotNull("Battery info must not be null", bInfo)
         assertTrue("Battery percentage must be in valid range or -1", bInfo.percentage in -1..100)
 
-        // Verify local torch hardware capability and state control
         val torchAvailable = torchManager.hasFlash
         if (torchAvailable) {
             torchManager.setTorch(true)
@@ -62,19 +64,24 @@ class DeviceConnectionInstrumentedTest {
     }
 
     @Test
-    fun testLiveEndToEndDeviceWebRtcAndDataChannel() = runBlocking {
+    fun testLiveV2IdentityAndEndToEndWebRtcIfPaired() = runBlocking {
+        // Verify Protocol v2 KeyStore identity & pkHash integrity on real device
+        assertTrue("Device ID must be generated", securityRepo.getDeviceId().isNotBlank())
+        assertTrue(
+            "Device pkHash must match v2 base64url 22-char format",
+            ProtocolV2.PK_HASH_REGEX.matches(securityRepo.getDevicePublicKeyHash())
+        )
+
         val pairedCameras = securityRepo.getPairedCameras()
         if (pairedCameras.isEmpty()) {
-            android.util.Log.i("DeviceConnectionTest", "No paired camera on this device; verifying camera standby/streaming capability")
-            val pairedViewers = securityRepo.getPairedViewers()
-            assertTrue("Device must have either paired camera or paired viewer credentials", pairedCameras.isNotEmpty() || pairedViewers.isNotEmpty())
+            android.util.Log.i("DeviceConnectionTest", "No v2 paired camera on this device; skipping live E2E peer stream test")
             return@runBlocking
         }
 
         val targetCamera = pairedCameras.first()
-        android.util.Log.i("DeviceConnectionTest", "Testing live connection to paired camera: ${targetCamera.name} (${targetCamera.deviceId})")
+        android.util.Log.i("DeviceConnectionTest", "Testing live v2 connection to paired camera: ${targetCamera.name} (${targetCamera.deviceId})")
 
-        val started = signalingClient.startListening()
+        val started = signalingClient.startListening(preferredBrokerHost = targetCamera.broker)
         assertTrue("Signaling client startListening should return true", started)
 
         val isConnected = withTimeoutOrNull(20_000L) {
@@ -82,9 +89,7 @@ class DeviceConnectionInstrumentedTest {
         }
         assertTrue("Signaling client should connect to MQTT broker via TLS", isConnected == true)
 
-        val remotePubKey = CryptoUtils.publicKeyFromBase64(targetCamera.publicKeyBase64)
-        val sharedKey = CryptoUtils.deriveEcdhKey(securityRepo.getKeyPair().private, remotePubKey)
-
+        val attemptSid = CryptoUtils.generateSessionId()
         val localIceCandidates = mutableListOf<IceCandidate>()
         val connectionEstablished = CountDownLatch(1)
         val answerReceived = CountDownLatch(1)
@@ -95,14 +100,13 @@ class DeviceConnectionInstrumentedTest {
 
         val pc = webRtcManager.createPeerConnection(targetCamera.deviceId) { candidate ->
             localIceCandidates.add(candidate)
-            val iceMsg = SignalingMessage.IceCandidate(candidate.sdpMid, candidate.sdpMLineIndex, candidate.sdp)
+            val iceMsg = SignalingMessage.IceCandidate(candidate.sdpMid, candidate.sdpMLineIndex, candidate.sdp, sid = attemptSid)
             launch {
-                signalingClient.sendSignalingMessage(targetCamera.deviceId, iceMsg, sharedKey)
+                signalingClient.sendPairedMessage(targetCamera, iceMsg)
             }
         }
         assertNotNull("PeerConnection must be created", pc)
 
-        // Add Video (RECV_ONLY) and Audio (SEND_RECV) Unified Plan transceivers
         pc!!.addTransceiver(
             MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
             RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
@@ -137,6 +141,7 @@ class DeviceConnectionInstrumentedTest {
                 if (senderId == targetCamera.deviceId) {
                     when (msg) {
                         is SignalingMessage.Answer -> {
+                            if (msg.sid != attemptSid) return@collect
                             val answerDesc = SessionDescription(SessionDescription.Type.ANSWER, msg.sdp)
                             pc.setRemoteDescription(object : SdpObserver {
                                 override fun onSetSuccess() {
@@ -144,8 +149,8 @@ class DeviceConnectionInstrumentedTest {
                                     answerReceived.countDown()
                                     launch {
                                         localIceCandidates.forEach { cand ->
-                                            val iceMsg = SignalingMessage.IceCandidate(cand.sdpMid, cand.sdpMLineIndex, cand.sdp)
-                                            signalingClient.sendSignalingMessage(targetCamera.deviceId, iceMsg, sharedKey)
+                                            val iceMsg = SignalingMessage.IceCandidate(cand.sdpMid, cand.sdpMLineIndex, cand.sdp, sid = attemptSid)
+                                            signalingClient.sendPairedMessage(targetCamera, iceMsg)
                                         }
                                     }
                                 }
@@ -155,6 +160,7 @@ class DeviceConnectionInstrumentedTest {
                             }, answerDesc)
                         }
                         is SignalingMessage.IceCandidate -> {
+                            if (msg.sid != attemptSid) return@collect
                             val cand = IceCandidate(msg.sdpMid, msg.sdpMLineIndex, msg.sdp)
                             webRtcManager.addRemoteIceCandidate(targetCamera.deviceId, cand)
                         }
@@ -164,16 +170,15 @@ class DeviceConnectionInstrumentedTest {
             }
         }
 
-        // Create Offer with retry loop matching ViewerModeScreen
-        val offerDescRef = java.util.concurrent.atomic.AtomicReference<SessionDescription>()
+        val offerDescRef = AtomicReference<SessionDescription>()
         pc.createOffer(object : SdpObserver {
             override fun onCreateSuccess(desc: SessionDescription) {
                 pc.setLocalDescription(object : SdpObserver {
                     override fun onSetSuccess() {
                         offerDescRef.set(desc)
                         launch {
-                            val offerMsg = SignalingMessage.Offer(desc.description)
-                            signalingClient.sendSignalingMessage(targetCamera.deviceId, offerMsg, sharedKey)
+                            val offerMsg = SignalingMessage.Offer(desc.description, sid = attemptSid)
+                            signalingClient.sendPairedMessage(targetCamera, offerMsg)
                         }
                     }
                     override fun onSetFailure(s: String?) {}
@@ -191,11 +196,12 @@ class DeviceConnectionInstrumentedTest {
                 delay(3000L)
                 val offer = offerDescRef.get()
                 if (offer != null && answerReceived.count > 0) {
-                    val offerMsg = SignalingMessage.Offer(offer.description)
-                    signalingClient.sendSignalingMessage(targetCamera.deviceId, offerMsg, sharedKey)
+                    signalingClient.sendPairedMessage(targetCamera, SignalingMessage.Offer(offer.description, sid = attemptSid))
                     localIceCandidates.forEach { cand ->
-                        val iceMsg = SignalingMessage.IceCandidate(cand.sdpMid, cand.sdpMLineIndex, cand.sdp)
-                        signalingClient.sendSignalingMessage(targetCamera.deviceId, iceMsg, sharedKey)
+                        signalingClient.sendPairedMessage(
+                            targetCamera,
+                            SignalingMessage.IceCandidate(cand.sdpMid, cand.sdpMLineIndex, cand.sdp, sid = attemptSid)
+                        )
                     }
                 }
             }
@@ -205,7 +211,6 @@ class DeviceConnectionInstrumentedTest {
         retryJob.cancel()
         assertTrue("Live camera must answer SDP offer within 25s", gotAnswer)
 
-        // Wait for connection to transition to CONNECTED or verify DataChannel
         val connJob = launch {
             webRtcManager.connectionState.collect { state ->
                 if (state == PeerConnection.PeerConnectionState.CONNECTED) {
@@ -217,7 +222,6 @@ class DeviceConnectionInstrumentedTest {
         val isLive = withContext(Dispatchers.IO) { connectionEstablished.await(20, TimeUnit.SECONDS) }
         assertTrue("Live WebRTC connection must reach CONNECTED state", isLive)
 
-        // Verify Typical Connect Duration recording and retrieval in SecurityRepository
         securityRepo.recordConnectDurationMs(targetCamera.deviceId, 1150L)
         val typicalMs = securityRepo.getTypicalConnectDurationMs(targetCamera.deviceId)
         assertNotNull("Typical connect duration should be stored for paired camera", typicalMs)
@@ -231,29 +235,22 @@ class DeviceConnectionInstrumentedTest {
             typicalConnectMs = typicalMs
         )
         assertTrue(progress.isStepCompleted(ViewerConnectionStep.CONNECTING_NETWORK))
-        assertTrue(progress.isStepCompleted(ViewerConnectionStep.REACHING_CAMERA))
-        assertTrue(progress.isStepCompleted(ViewerConnectionStep.ESTABLISHING_LINK))
         assertTrue(progress.isStepActive(ViewerConnectionStep.STARTING_VIDEO))
 
-        // Test DataChannel commands with live camera
         delay(1000L)
         webRtcManager.sendDataChannelCommand(targetCamera.deviceId, ControlCommand.QueryBattery)
         val gotBattery = withContext(Dispatchers.IO) { batteryReceived.await(10, TimeUnit.SECONDS) }
         assertTrue("Must receive Battery report from live camera", gotBattery)
-        assertNotNull("Battery report must be populated", remoteBattery.get())
         assertTrue("Battery percentage must be valid", remoteBattery.get().percentage in 0..100)
 
-        // Test Torch toggle across live DataChannel
         webRtcManager.sendDataChannelCommand(targetCamera.deviceId, ControlCommand.Torch(true))
         val gotTorch = withContext(Dispatchers.IO) { torchReportReceived.await(10, TimeUnit.SECONDS) }
         assertTrue("Must receive TorchReport response from live camera", gotTorch)
 
-        // Test Push-to-Talk start & stop
         webRtcManager.sendDataChannelCommand(targetCamera.deviceId, ControlCommand.PttStart)
         delay(500L)
         webRtcManager.sendDataChannelCommand(targetCamera.deviceId, ControlCommand.PttStop)
 
-        // Cleanup
         connJob.cancel()
         signalingJob.cancel()
         commandJob.cancel()

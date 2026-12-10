@@ -6,26 +6,53 @@ import androidx.core.content.edit
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.a0soft.gphone.camonitor.config.AppConfig
+import com.a0soft.gphone.camonitor.data.model.NightModeSetting
 import com.a0soft.gphone.camonitor.data.model.PairedDevice
 import com.a0soft.gphone.camonitor.data.model.SignalingEnvelope
+import com.a0soft.gphone.camonitor.data.model.SignalingMessage
 import com.a0soft.gphone.camonitor.log.AppLogger
 import com.a0soft.gphone.camonitor.time.TimeProvider
+import com.a0soft.gphone.camonitor.ui.home.CameraConnectionHistory
 import org.json.JSONArray
 import java.security.KeyPair
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Active ephemeral pairing context (strictly separates PA camera-pairing vs PB viewer-pairing).
+ */
+sealed class ActivePairingContext {
+    abstract val otp: String
+    abstract val expiresAtMs: Long
+
+    data class CameraPairing(
+        override val otp: String,
+        override val expiresAtMs: Long
+    ) : ActivePairingContext()
+
+    data class ViewerPairing(
+        override val otp: String,
+        val expectedPaDeviceId: String,
+        val expectedPaPkHash: String,
+        override val expiresAtMs: Long
+    ) : ActivePairingContext()
+}
 
 interface SecurityRepository {
     fun getDeviceId(): String
     fun getDeviceName(): String
     fun setDeviceName(name: String)
     fun getDevicePublicKeyBase64(): String
+    fun getDevicePublicKeyHash(): String = ProtocolV2.computePublicKeyHash(getDevicePublicKeyBase64())
     fun getKeyPair(): KeyPair
 
-    // Pairing OTP
+    // Protocol v2 Ephemeral Pairing Context
     fun generatePairingOtp(): String
-    fun setActivePairingOtp(otp: String)
-    fun getActivePairingOtp(): String?
-    fun clearPairingOtp()
+    fun setActiveCameraPairingOtp(otp: String)
+    fun setActiveViewerPairingContext(otp: String, expectedPaDeviceId: String, expectedPaPkHash: String)
+    fun getActivePairingContext(): ActivePairingContext?
+    fun clearPairingContext()
 
     // Whitelist & Streaming Limits
     companion object {
@@ -35,16 +62,56 @@ interface SecurityRepository {
     }
 
     fun getPairedDevices(): List<PairedDevice>
-    fun getPairedCameras(): List<PairedDevice> = getPairedDevices().filter { device -> device.role != "VIEWER" }
-    fun getPairedViewers(): List<PairedDevice> = getPairedDevices().filter { device -> device.role != "CAMERA" }
-    fun addPairedDevice(device: PairedDevice, maxLimit: Int = MAX_PAIRED_CAMERAS): Boolean
-    fun removePairedDevice(deviceId: String)
-    fun isDeviceWhitelisted(deviceId: String): Boolean
-    fun getPairedDevice(deviceId: String): PairedDevice?
+    fun getPairedCameras(): List<PairedDevice> =
+        getPairedDevices().filter { it.normalizedRole() == PairedDevice.ROLE_CAMERA }
+    fun getPairedViewers(): List<PairedDevice> =
+        getPairedDevices().filter { it.normalizedRole() == PairedDevice.ROLE_VIEWER }
 
-    // Envelope Security
-    fun createEnvelope(recipientId: String, plaintextJson: String, secretOrDerivedKey: ByteArray): SignalingEnvelope
-    fun verifyAndDecryptEnvelope(envelope: SignalingEnvelope, secretOrDerivedKey: ByteArray, isOtpKey: Boolean = false): String?
+    fun addPairedDevice(device: PairedDevice, maxLimit: Int = MAX_PAIRED_CAMERAS): Boolean
+    fun removePairedDevice(deviceId: String, role: String? = null)
+    fun isDeviceWhitelisted(deviceId: String, role: String? = null): Boolean
+    fun getPairedDevice(deviceId: String, role: String? = null): PairedDevice?
+    fun updatePairedDeviceBroker(deviceId: String, role: String, brokerHost: String) {}
+
+    // Protocol v2 Envelope Creation & Verification
+    fun nextOfferTimestamp(cameraDeviceId: String): Long = System.currentTimeMillis()
+
+    fun createE2eeEnvelope(
+        recipientId: String,
+        plaintextJson: String,
+        encKey: ByteArray,
+        timestampOverride: Long? = null
+    ): SignalingEnvelope
+
+    fun createPairRequestEnvelope(
+        paDeviceId: String,
+        plaintextJson: String,
+        otpReqKey: ByteArray
+    ): SignalingEnvelope
+
+    fun createPairConfirmEnvelope(
+        pbDeviceId: String,
+        plaintextJson: String,
+        otpConfirmKey: ByteArray
+    ): SignalingEnvelope
+
+    fun verifyAndDecryptE2eeEnvelope(
+        envelope: SignalingEnvelope,
+        senderDevice: PairedDevice,
+        encKey: ByteArray
+    ): String?
+
+    fun verifyAndDecryptPairRequestEnvelope(
+        envelope: SignalingEnvelope,
+        otpReqKey: ByteArray
+    ): Pair<String, SignalingMessage.PairRequest>?
+
+    fun verifyAndDecryptPairConfirmEnvelope(
+        envelope: SignalingEnvelope,
+        expectedPaDeviceId: String,
+        expectedPaPkHash: String,
+        otpConfirmKey: ByteArray
+    ): SignalingMessage.PairConfirm?
 
     /**
      * Persisted anti-replay for SDP Offers: returns false if [timestamp] is not strictly newer than
@@ -52,22 +119,11 @@ interface SecurityRepository {
      */
     fun acceptOfferTimestamp(senderId: String, timestamp: Long): Boolean = true
 
-    fun verifyEnvelopeSignature(envelope: SignalingEnvelope, publicKeyBase64: String): Boolean {
-        return try {
-            val pubKey = CryptoUtils.publicKeyFromBase64(publicKeyBase64)
-            val sigPayload = "${envelope.senderId}${envelope.recipientId}${envelope.timestamp}${envelope.nonce}${envelope.ciphertext}"
-                .toByteArray(Charsets.UTF_8)
-            CryptoUtils.verify(sigPayload, envelope.signature, pubKey)
-        } catch (_: Exception) {
-            false
-        }
-    }
-
     // Preferences / Settings
     fun isViewerAudioPlaybackEnabled(): Boolean
     fun setViewerAudioPlaybackEnabled(enabled: Boolean)
-    fun getNightModeSetting(): com.a0soft.gphone.camonitor.data.model.NightModeSetting = com.a0soft.gphone.camonitor.data.model.NightModeSetting.AUTO
-    fun setNightModeSetting(setting: com.a0soft.gphone.camonitor.data.model.NightModeSetting) {}
+    fun getNightModeSetting(): NightModeSetting = NightModeSetting.AUTO
+    fun setNightModeSetting(setting: NightModeSetting) {}
     fun getTypicalConnectDurationMs(cameraDeviceId: String): Long? = null
     fun recordConnectDurationMs(cameraDeviceId: String, durationMs: Long) {}
 }
@@ -78,17 +134,26 @@ class DefaultSecurityRepository(
 ) : SecurityRepository {
 
     companion object {
-        const val TIMESTAMP_TOLERANCE_MS = 120_000L // 2 minutes window for clock drift tolerance
-        const val NONCE_RETENTION_MS = 120_000L
+        const val TIMESTAMP_TOLERANCE_MS = ProtocolV2.TIMESTAMP_TOLERANCE_MS
+        const val NONCE_RETENTION_MS = ProtocolV2.NONCE_RETENTION_MS
+        const val MAX_SEEN_NONCES = ProtocolV2.MAX_SEEN_NONCES
+        const val NONCE_SWEEP_INTERVAL_MS = 5_000L
+        const val AUTH_FAIL_LOG_THROTTLE_MS = 2_000L
         const val SECURE_PREFS_NAME = "cammonitor_secure_prefs"
+        const val PROTOCOL_SCHEMA_KEY = "protocol_schema_version"
+        const val PAIRING_OTP_TTL_MS = 5 * 60 * 1000L
         const val MAX_CONNECT_DURATION_SAMPLES = 3
         const val MIN_VALID_CONNECT_DURATION_MS = 100L
         const val MAX_VALID_CONNECT_DURATION_MS = 30_000L
+
+        private const val KEYSTORE_INIT_ATTEMPTS = 2
 
         fun updateConnectDurationSamples(existing: List<Long>, newDurationMs: Long): List<Long> {
             val clamped = newDurationMs.coerceIn(MIN_VALID_CONNECT_DURATION_MS, MAX_VALID_CONNECT_DURATION_MS)
             return (existing + clamped).takeLast(MAX_CONNECT_DURATION_SAMPLES)
         }
+
+        private fun roleCacheKey(deviceId: String, role: String): String = "$deviceId:$role"
     }
 
     /** True when the encrypted store could not be opened and identity/pairings are memory-only. */
@@ -130,7 +195,6 @@ class DefaultSecurityRepository(
         )
         val secure = result.value
         if (secure == null) {
-            // Fail closed: never persist the identity key or pairings in plaintext.
             isStorageEphemeral = true
             AppLogger.e("SecurityRepository", "SECURE STORAGE UNAVAILABLE: identity and pairings are memory-only for this process")
             return InMemorySharedPreferences()
@@ -139,7 +203,7 @@ class DefaultSecurityRepository(
         return secure
     }
 
-    /** Moves (or at least scrubs) the plaintext file left behind by earlier builds' fallback. */
+    /** Moves (or scrubs) any plaintext file left behind by legacy builds. */
     @Suppress("ApplySharedPref")
     private fun migrateLegacyPlaintextPrefs(context: Context, secure: SharedPreferences) {
         val legacy = context.getSharedPreferences(LegacyPrefsMigration.LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
@@ -180,13 +244,23 @@ class DefaultSecurityRepository(
 
     private val deviceId: String
     private var keyPair: KeyPair
-    private var activeOtp: String? = null
-    private var otpExpiresAt: Long = 0L
+    @Volatile
+    private var activePairingContext: ActivePairingContext? = null
 
-    // In-memory nonce cache with timestamps for anti-replay
-    private val seenNonces = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    // Bounded in-memory nonce cache keyed by "<scope>|<nonce>" -> timestamp
+    private val seenNonces = ConcurrentHashMap<String, Long>()
+    private val lastNonceSweepMs = AtomicLong(0L)
+    private val lastAuthFailLogMs = AtomicLong(0L)
+    private val lastSentOfferTimestamps = ConcurrentHashMap<String, Long>()
+
+    // Role-isolated paired device cache keyed by "<deviceId>:<ROLE>"
+    private val pairedDevicesCache = ConcurrentHashMap<String, PairedDevice>()
+    @Volatile
+    private var isCacheLoaded = false
 
     init {
+        migrateToProtocolV2IfNeeded(context)
+
         var id = prefs.getString("device_id", null)
         if (id == null) {
             id = UUID.randomUUID().toString()
@@ -195,35 +269,97 @@ class DefaultSecurityRepository(
         deviceId = id
 
         val alias = "cammonitor_device_key_$deviceId"
+        val hasStoredSoftwareKey = prefs.contains("device_priv_key") && prefs.contains("device_pub_key")
 
-        // Ensure migration from old keys that lacked PURPOSE_AGREE_KEY
-        val keyMigrated = prefs.getBoolean("key_ecdh_capable_v2", false)
-        if (!keyMigrated) {
-            try {
-                val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-                ks.deleteEntry(alias)
-            } catch (_: Exception) {}
-            prefs.edit {
-                remove("paired_devices")
-                remove("device_priv_key")
-                remove("device_pub_key")
-                remove("key_using_software_fallback")
-                putBoolean("key_ecdh_capable_v2", true)
-            }
-        }
-
-        val usingSoftwareFallback = prefs.getBoolean("key_using_software_fallback", false)
-        keyPair = try {
-            if (!usingSoftwareFallback && !isStorageEphemeral && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                CryptoUtils.getOrCreateDeviceKeyPair(alias)
-            } else {
+        keyPair = if (!hasStoredSoftwareKey &&
+            !isStorageEphemeral &&
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+        ) {
+            tryHardwareKeyPairWithRetry(alias) ?: run {
+                AppLogger.w("SecurityRepository", "KeyStore ECDH unavailable after retries; falling back to encrypted software key")
                 getOrCreateSoftwareKeyPair()
             }
-        } catch (e: Exception) {
-            AppLogger.w("SecurityRepository", "KeyStore ECDH unavailable, using persistent software key: ${e.message}")
-            prefs.edit { putBoolean("key_using_software_fallback", true) }
+        } else {
             getOrCreateSoftwareKeyPair()
         }
+    }
+
+    /**
+     * Clean v2.0.0 migration: wipes all v1 paired devices, Offer HWMs, connect histories,
+     * and rotates the device UUID + EC keypair so no previously exposed v1 MQTT UUIDs remain active
+     * and newly generated KeyStore keys omit DIGEST_NONE.
+     */
+    @Suppress("ApplySharedPref")
+    private fun migrateToProtocolV2IfNeeded(context: Context) {
+        val currentSchema = prefs.getInt(PROTOCOL_SCHEMA_KEY, 1)
+        if (currentSchema >= ProtocolV2.PROTOCOL_VERSION) return
+
+        val oldId = prefs.getString("device_id", null)
+        val hasLegacyState = oldId != null || prefs.contains("paired_devices") || prefs.contains("device_priv_key")
+        if (hasLegacyState) {
+            if (oldId != null) {
+                try {
+                    java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                        .deleteEntry("cammonitor_device_key_$oldId")
+                } catch (_: Exception) {}
+            }
+            val oldName = prefs.getString("device_name", null)
+            val oldDefaultName = oldId?.let { "CamMonitor-" + it.takeLast(4).uppercase() }
+            val preserveCustomName = oldName?.takeIf { it.isNotBlank() && it != oldDefaultName }
+
+            val keysToRemove = prefs.all.keys.filter { key ->
+                key == "device_id" ||
+                    key == "device_priv_key" ||
+                    key == "device_pub_key" ||
+                    key == "key_using_software_fallback" ||
+                    key == "key_ecdh_capable_v2" ||
+                    key == "paired_devices" ||
+                    key == "device_name" ||
+                    key.startsWith("offer_hwm_") ||
+                    key.startsWith("connect_durations_")
+            }
+
+            prefs.edit(commit = true) {
+                keysToRemove.forEach { remove(it) }
+                if (preserveCustomName != null) {
+                    putString("device_name", preserveCustomName)
+                }
+                putInt(PROTOCOL_SCHEMA_KEY, ProtocolV2.PROTOCOL_VERSION)
+            }
+            try {
+                CameraConnectionHistory.clearAll(context)
+            } catch (_: Exception) {}
+            CryptoUtils.clearKeyCaches()
+            pairedDevicesCache.clear()
+            isCacheLoaded = true
+            AppLogger.i(
+                "SecurityRepository",
+                "Migrated storage to Protocol v2: cleared legacy v1 pairings and rotated device identity"
+            )
+        } else {
+            prefs.edit(commit = true) {
+                putInt(PROTOCOL_SCHEMA_KEY, ProtocolV2.PROTOCOL_VERSION)
+            }
+        }
+    }
+
+    private fun tryHardwareKeyPairWithRetry(alias: String): KeyPair? {
+        for (attempt in 1..KEYSTORE_INIT_ATTEMPTS) {
+            try {
+                return CryptoUtils.getOrCreateDeviceKeyPair(alias)
+            } catch (e: Exception) {
+                AppLogger.w("SecurityRepository", "KeyStore ECDH attempt #$attempt failed: ${e.message}")
+                if (attempt < KEYSTORE_INIT_ATTEMPTS) {
+                    try {
+                        Thread.sleep(50L)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
+                }
+            }
+        }
+        return null
     }
 
     private fun getOrCreateSoftwareKeyPair(): KeyPair {
@@ -262,41 +398,56 @@ class DefaultSecurityRepository(
         AppLogger.i("SecurityRepository", "Device name updated: $name")
     }
 
-    override fun getDevicePublicKeyBase64(): String {
-        return CryptoUtils.publicKeyToBase64(keyPair.public)
-    }
+    override fun getDevicePublicKeyBase64(): String = CryptoUtils.publicKeyToBase64(keyPair.public)
 
     override fun getKeyPair(): KeyPair = keyPair
 
+    // --------------------------------------------------------- Pairing Context
+
     override fun generatePairingOtp(): String {
         val otp = CryptoUtils.generateOtp()
-        activeOtp = otp
-        otpExpiresAt = timeProvider.currentTimeMillis() + 5 * 60 * 1000L // 5 mins
+        setActiveCameraPairingOtp(otp)
         return otp
     }
 
-    override fun setActivePairingOtp(otp: String) {
-        activeOtp = otp
-        otpExpiresAt = timeProvider.currentTimeMillis() + 5 * 60 * 1000L // 5 mins
-        AppLogger.i("SecurityRepository", "Active pairing OTP set for handshake")
+    override fun setActiveCameraPairingOtp(otp: String) {
+        activePairingContext = ActivePairingContext.CameraPairing(
+            otp = otp,
+            expiresAtMs = timeProvider.currentTimeMillis() + PAIRING_OTP_TTL_MS
+        )
+        AppLogger.i("SecurityRepository", "Active v2 camera pairing OTP armed")
     }
 
-    override fun getActivePairingOtp(): String? {
-        if (activeOtp != null && timeProvider.currentTimeMillis() > otpExpiresAt) {
-            activeOtp = null
+    override fun setActiveViewerPairingContext(
+        otp: String,
+        expectedPaDeviceId: String,
+        expectedPaPkHash: String
+    ) {
+        activePairingContext = ActivePairingContext.ViewerPairing(
+            otp = otp,
+            expectedPaDeviceId = expectedPaDeviceId,
+            expectedPaPkHash = expectedPaPkHash,
+            expiresAtMs = timeProvider.currentTimeMillis() + PAIRING_OTP_TTL_MS
+        )
+        AppLogger.i("SecurityRepository", "Active v2 viewer pairing context armed for $expectedPaDeviceId")
+    }
+
+    override fun getActivePairingContext(): ActivePairingContext? {
+        val ctx = activePairingContext ?: return null
+        if (timeProvider.currentTimeMillis() > ctx.expiresAtMs) {
+            activePairingContext = null
+            return null
         }
-        return activeOtp
+        return ctx
     }
 
-    override fun clearPairingOtp() {
-        activeOtp = null
-        otpExpiresAt = 0L
+    override fun clearPairingContext() {
+        activePairingContext = null
     }
 
-    private val pairedDevicesCache = java.util.concurrent.ConcurrentHashMap<String, PairedDevice>()
-    @Volatile private var isCacheLoaded = false
+    // --------------------------------------------------------- Paired Devices (Role-Isolated)
 
-    private fun ensureCacheLoaded(): java.util.concurrent.ConcurrentHashMap<String, PairedDevice> {
+    private fun ensureCacheLoaded(): ConcurrentHashMap<String, PairedDevice> {
         if (!isCacheLoaded) {
             synchronized(pairedDevicesCache) {
                 if (!isCacheLoaded) {
@@ -305,7 +456,8 @@ class DefaultSecurityRepository(
                         val arr = JSONArray(jsonStr)
                         for (i in 0 until arr.length()) {
                             val dev = PairedDevice.fromJson(arr.getJSONObject(i))
-                            pairedDevicesCache[dev.deviceId] = dev
+                            val role = dev.normalizedRole() ?: continue
+                            pairedDevicesCache[roleCacheKey(dev.deviceId, role)] = dev.copy(role = role)
                         }
                     } catch (e: Exception) {
                         AppLogger.e("SecurityRepository", "Failed to parse paired devices into cache", e)
@@ -317,43 +469,84 @@ class DefaultSecurityRepository(
         return pairedDevicesCache
     }
 
-    override fun getPairedDevices(): List<PairedDevice> {
-        return ensureCacheLoaded().values.toList()
-    }
+    override fun getPairedDevices(): List<PairedDevice> = ensureCacheLoaded().values.toList()
 
     override fun addPairedDevice(device: PairedDevice, maxLimit: Int): Boolean {
-        val cache = ensureCacheLoaded()
-        val current = cache.values.toMutableList()
-        val roleCount = when (device.role) {
-            "CAMERA" -> current.count { it.role != "VIEWER" }
-            "VIEWER" -> current.count { it.role != "CAMERA" }
-            else -> current.size
-        }
-        if (roleCount >= maxLimit && !cache.containsKey(device.deviceId)) {
-            AppLogger.w("SecurityRepository", "Cannot add paired device: Max $maxLimit devices reached for role ${device.role ?: "ALL"}")
+        val role = device.normalizedRole() ?: run {
+            AppLogger.w("SecurityRepository", "Refusing to add paired device without explicit role: ${device.deviceId}")
             return false
         }
-        cache[device.deviceId] = device
-        savePairedDevices(cache.values.toList())
-        AppLogger.i("SecurityRepository", "Paired new device: ${device.name} (${device.deviceId}) [roleCount=${roleCount + 1}/$maxLimit]")
+        val normalized = device.copy(role = role)
+        val key = roleCacheKey(normalized.deviceId, role)
+        val cache = ensureCacheLoaded()
+        val (added, finalCount) = synchronized(pairedDevicesCache) {
+            val roleCount = cache.values.count { it.normalizedRole() == role }
+            if (roleCount >= maxLimit && !cache.containsKey(key)) {
+                false to roleCount
+            } else {
+                val isNew = !cache.containsKey(key)
+                cache[key] = normalized
+                savePairedDevices(cache.values.toList())
+                true to (if (isNew) roleCount + 1 else roleCount)
+            }
+        }
+        if (!added) {
+            AppLogger.w("SecurityRepository", "Cannot add paired device: Max $maxLimit devices reached for role $role")
+            return false
+        }
+        AppLogger.i(
+            "SecurityRepository",
+            "Paired device saved: ${normalized.name} (${normalized.deviceId}, role=$role) [roleCount=$finalCount/$maxLimit]"
+        )
         return true
     }
 
-    override fun removePairedDevice(deviceId: String) {
+    override fun removePairedDevice(deviceId: String, role: String?) {
         val cache = ensureCacheLoaded()
-        cache.remove(deviceId)
-        savePairedDevices(cache.values.toList())
-        prefs.edit { remove("connect_durations_$deviceId") }
-        offerReplayGuard.forget(deviceId)
-        AppLogger.i("SecurityRepository", "Removed paired device: $deviceId")
+        val removed = mutableListOf<PairedDevice>()
+        val targetRole = role?.uppercase()?.takeIf { it == PairedDevice.ROLE_CAMERA || it == PairedDevice.ROLE_VIEWER }
+        val stillHasAnyRole = synchronized(pairedDevicesCache) {
+            if (targetRole != null) {
+                cache.remove(roleCacheKey(deviceId, targetRole))?.let { removed.add(it) }
+            } else {
+                val keysToRemove = cache.keys.filter { it.startsWith("$deviceId:") }
+                keysToRemove.forEach { k -> cache.remove(k)?.let { removed.add(it) } }
+            }
+            savePairedDevices(cache.values.toList())
+            cache.values.any { it.deviceId == deviceId }
+        }
+
+        if (!stillHasAnyRole) {
+            removed.forEach { CryptoUtils.evictPeerKey(it.publicKeyBase64) }
+            prefs.edit { remove("connect_durations_$deviceId") }
+            offerReplayGuard.forget(deviceId)
+        }
+        AppLogger.i("SecurityRepository", "Removed paired device: $deviceId (role=${targetRole ?: "ALL"})")
     }
 
-    override fun isDeviceWhitelisted(deviceId: String): Boolean {
-        return ensureCacheLoaded().containsKey(deviceId)
+    override fun isDeviceWhitelisted(deviceId: String, role: String?): Boolean =
+        getPairedDevice(deviceId, role) != null
+
+    override fun getPairedDevice(deviceId: String, role: String?): PairedDevice? {
+        val cache = ensureCacheLoaded()
+        val targetRole = role?.uppercase()?.takeIf { it == PairedDevice.ROLE_CAMERA || it == PairedDevice.ROLE_VIEWER }
+        return if (targetRole != null) {
+            cache[roleCacheKey(deviceId, targetRole)]
+        } else {
+            cache.values.firstOrNull { it.deviceId == deviceId }
+        }
     }
 
-    override fun getPairedDevice(deviceId: String): PairedDevice? {
-        return ensureCacheLoaded()[deviceId]
+    override fun updatePairedDeviceBroker(deviceId: String, role: String, brokerHost: String) {
+        val targetRole = role.uppercase()
+        val cache = ensureCacheLoaded()
+        val key = roleCacheKey(deviceId, targetRole)
+        synchronized(pairedDevicesCache) {
+            val existing = cache[key] ?: return
+            if (existing.broker == brokerHost) return
+            cache[key] = existing.copy(broker = brokerHost)
+            savePairedDevices(cache.values.toList())
+        }
     }
 
     private fun savePairedDevices(list: List<PairedDevice>) {
@@ -362,124 +555,317 @@ class DefaultSecurityRepository(
         prefs.edit { putString("paired_devices", arr.toString()) }
     }
 
-    override fun createEnvelope(
+    // --------------------------------------------------------- Protocol v2 Envelopes
+
+    override fun nextOfferTimestamp(cameraDeviceId: String): Long {
+        val now = timeProvider.currentTimeMillis()
+        return lastSentOfferTimestamps.compute(cameraDeviceId) { _, prev ->
+            if (prev != null && now <= prev) prev + 1L else now
+        } ?: now
+    }
+
+    override fun createE2eeEnvelope(
         recipientId: String,
         plaintextJson: String,
-        secretOrDerivedKey: ByteArray
+        encKey: ByteArray,
+        timestampOverride: Long?
     ): SignalingEnvelope {
-        val timestamp = timeProvider.currentTimeMillis()
+        val ts = timestampOverride ?: timeProvider.currentTimeMillis()
         val nonce = CryptoUtils.generateNonce()
-
-        val (ciphertext, iv, tag) = CryptoUtils.encryptAesGcm(
-            plaintextJson.toByteArray(Charsets.UTF_8),
-            secretOrDerivedKey
-        )
-
-        // Signature input: senderId + recipientId + timestamp + nonce + ciphertext
-        val sigPayload = "$deviceId$recipientId$timestamp$nonce$ciphertext".toByteArray(Charsets.UTF_8)
-        val signature = CryptoUtils.sign(sigPayload, keyPair.private)
-
+        val aad = ProtocolV2.buildE2eeAad(deviceId, recipientId, ts, nonce)
+        val (ct, iv, tag) = CryptoUtils.encryptAesGcm(plaintextJson.toByteArray(Charsets.UTF_8), encKey, aad)
+        val sigInput = ProtocolV2.buildE2eeSigInput(deviceId, recipientId, ts, nonce, iv, ct, tag)
+        val sig = CryptoUtils.sign(sigInput, keyPair.private)
         return SignalingEnvelope(
-            senderId = deviceId,
-            recipientId = recipientId,
-            timestamp = timestamp,
+            version = ProtocolV2.PROTOCOL_VERSION,
+            timestamp = ts,
             nonce = nonce,
-            ciphertext = ciphertext,
             iv = iv,
+            ciphertext = ct,
             tag = tag,
-            signature = signature
+            signature = sig
         )
     }
 
-    override fun verifyAndDecryptEnvelope(
+    override fun createPairRequestEnvelope(
+        paDeviceId: String,
+        plaintextJson: String,
+        otpReqKey: ByteArray
+    ): SignalingEnvelope {
+        val ts = timeProvider.currentTimeMillis()
+        val nonce = CryptoUtils.generateNonce()
+        val aad = ProtocolV2.buildPairReqAad(paDeviceId, ts, nonce)
+        val (ct, iv, tag) = CryptoUtils.encryptAesGcm(plaintextJson.toByteArray(Charsets.UTF_8), otpReqKey, aad)
+        val sigInput = ProtocolV2.buildPairReqSigInput(deviceId, paDeviceId, ts, nonce, iv, ct, tag)
+        val sig = CryptoUtils.sign(sigInput, keyPair.private)
+        return SignalingEnvelope(
+            version = ProtocolV2.PROTOCOL_VERSION,
+            timestamp = ts,
+            nonce = nonce,
+            iv = iv,
+            ciphertext = ct,
+            tag = tag,
+            signature = sig
+        )
+    }
+
+    override fun createPairConfirmEnvelope(
+        pbDeviceId: String,
+        plaintextJson: String,
+        otpConfirmKey: ByteArray
+    ): SignalingEnvelope {
+        val ts = timeProvider.currentTimeMillis()
+        val nonce = CryptoUtils.generateNonce()
+        val aad = ProtocolV2.buildPairConfirmAad(deviceId, pbDeviceId, ts, nonce)
+        val (ct, iv, tag) = CryptoUtils.encryptAesGcm(plaintextJson.toByteArray(Charsets.UTF_8), otpConfirmKey, aad)
+        val sigInput = ProtocolV2.buildPairConfirmSigInput(deviceId, pbDeviceId, ts, nonce, iv, ct, tag)
+        val sig = CryptoUtils.sign(sigInput, keyPair.private)
+        return SignalingEnvelope(
+            version = ProtocolV2.PROTOCOL_VERSION,
+            timestamp = ts,
+            nonce = nonce,
+            iv = iv,
+            ciphertext = ct,
+            tag = tag,
+            signature = sig
+        )
+    }
+
+    override fun verifyAndDecryptE2eeEnvelope(
         envelope: SignalingEnvelope,
-        secretOrDerivedKey: ByteArray,
-        isOtpKey: Boolean
+        senderDevice: PairedDevice,
+        encKey: ByteArray
     ): String? {
-        // 0. Recipient ID Check (S-03)
-        if (envelope.recipientId != deviceId) {
-            AppLogger.w("SecurityRepository", "Envelope discarded: recipientId mismatch (${envelope.recipientId} != $deviceId)")
-            return null
-        }
-
         val now = timeProvider.currentTimeMillis()
-
-        // 1. Anti-Replay Timestamp Check (120 seconds window for clock drift tolerance, overflow-safe)
-        if (envelope.timestamp <= 0L || envelope.timestamp < now - TIMESTAMP_TOLERANCE_MS || envelope.timestamp > now + TIMESTAMP_TOLERANCE_MS) {
-            AppLogger.w("SecurityRepository", "Envelope discarded: Timestamp expired or invalid (timestamp: ${envelope.timestamp}, now: $now)")
+        if (!isEnvelopeFresh(envelope, now)) {
+            logAuthWarnThrottled(now, "E2EE envelope discarded: invalid version/timestamp/nonce from ${senderDevice.deviceId}")
             return null
         }
 
-        // 2. Anti-Replay Nonce Check (S-04: Atomic reservation)
-        cleanOldNonces(now)
-        if (seenNonces.putIfAbsent(envelope.nonce, envelope.timestamp) != null) {
-            AppLogger.d("SecurityRepository", "Envelope duplicate nonce (${envelope.nonce}) discarded (sender: ${envelope.senderId})")
+        val nonceKey = "${senderDevice.deviceId}|${envelope.nonce}"
+        if (!reserveNonce(nonceKey, envelope.timestamp, now)) {
             return null
         }
 
-        // 3. Sender Verification (Check Whitelist or OTP)
-        val senderDevice = getPairedDevice(envelope.senderId)
-        val senderPublicKey = if (senderDevice != null) {
-            CryptoUtils.publicKeyFromBase64(senderDevice.publicKeyBase64)
-        } else {
-            // Unpaired sender is only permitted if an active OTP is set (handshake flow)
-            if (activeOtp == null) {
-                AppLogger.w("SecurityRepository", "Envelope discarded: Sender not in whitelist (${envelope.senderId})")
-                seenNonces.remove(envelope.nonce)
-                return null
-            }
-            null
-        }
-
-        // 4. Signature Verification (if public key is known and not in OTP handshake flow)
-        if (senderPublicKey != null && !isOtpKey) {
-            val sigPayload = "${envelope.senderId}${envelope.recipientId}${envelope.timestamp}${envelope.nonce}${envelope.ciphertext}"
-                .toByteArray(Charsets.UTF_8)
-            val isValid = CryptoUtils.verify(sigPayload, envelope.signature, senderPublicKey)
-            if (!isValid) {
-                AppLogger.w("SecurityRepository", "Envelope discarded: Invalid signature from ${envelope.senderId}")
-                seenNonces.remove(envelope.nonce)
-                return null
-            }
-        }
-
-        // 5. Decrypt
+        // 1. AES-256-GCM decrypt + AAD verify FIRST (~5 µs): external attackers fail before ECDSA
+        val aad = ProtocolV2.buildE2eeAad(senderDevice.deviceId, deviceId, envelope.timestamp, envelope.nonce)
         val decryptedBytes = try {
-            CryptoUtils.decryptAesGcm(
-                envelope.ciphertext,
-                envelope.iv,
-                envelope.tag,
-                secretOrDerivedKey
-            )
+            CryptoUtils.decryptAesGcm(envelope.ciphertext, envelope.iv, envelope.tag, encKey, aad)
         } catch (e: Exception) {
-            AppLogger.e("SecurityRepository", "Decryption failed for envelope from ${envelope.senderId}", e)
-            seenNonces.remove(envelope.nonce)
+            seenNonces.remove(nonceKey)
+            logAuthWarnThrottled(now, "E2EE GCM auth failed for ${senderDevice.deviceId}: ${e.javaClass.simpleName}")
+            return null
+        }
+
+        // 2. ECDSA P-256 verify SECOND over canonical delimited payload including iv & tag
+        val sigInput = ProtocolV2.buildE2eeSigInput(
+            senderId = senderDevice.deviceId,
+            recipientId = deviceId,
+            timestamp = envelope.timestamp,
+            nonce = envelope.nonce,
+            iv = envelope.iv,
+            ciphertext = envelope.ciphertext,
+            tag = envelope.tag
+        )
+        val sigOk = try {
+            val senderPubKey = CryptoUtils.publicKeyFromBase64(senderDevice.publicKeyBase64)
+            CryptoUtils.verify(sigInput, envelope.signature, senderPubKey)
+        } catch (_: Exception) {
+            false
+        }
+        if (!sigOk) {
+            seenNonces.remove(nonceKey)
+            logAuthWarnThrottled(now, "E2EE ECDSA signature invalid for ${senderDevice.deviceId}")
             return null
         }
 
         return String(decryptedBytes, Charsets.UTF_8)
     }
 
-    override fun isViewerAudioPlaybackEnabled(): Boolean {
-        return prefs.getBoolean("viewer_audio_playback_enabled", false)
+    override fun verifyAndDecryptPairRequestEnvelope(
+        envelope: SignalingEnvelope,
+        otpReqKey: ByteArray
+    ): Pair<String, SignalingMessage.PairRequest>? {
+        val now = timeProvider.currentTimeMillis()
+        if (!isEnvelopeFresh(envelope, now)) return null
+
+        val nonceKey = "pair-req|${envelope.nonce}"
+        if (!reserveNonce(nonceKey, envelope.timestamp, now)) return null
+
+        val aad = ProtocolV2.buildPairReqAad(deviceId, envelope.timestamp, envelope.nonce)
+        val plainBytes = try {
+            CryptoUtils.decryptAesGcm(envelope.ciphertext, envelope.iv, envelope.tag, otpReqKey, aad)
+        } catch (e: Exception) {
+            seenNonces.remove(nonceKey)
+            logAuthWarnThrottled(now, "PAIR_REQUEST GCM auth failed: ${e.javaClass.simpleName}")
+            return null
+        }
+
+        val msg = SignalingMessage.fromJson(String(plainBytes, Charsets.UTF_8)) as? SignalingMessage.PairRequest
+        if (msg == null ||
+            !ProtocolV2.DEVICE_ID_REGEX.matches(msg.pbDeviceId) ||
+            msg.pbPublicKeyBase64.isBlank()
+        ) {
+            seenNonces.remove(nonceKey)
+            logAuthWarnThrottled(now, "PAIR_REQUEST dropped: invalid inner message")
+            return null
+        }
+
+        // Proof-of-Possession ECDSA check over full canonical payload including iv & tag
+        val sigInput = ProtocolV2.buildPairReqSigInput(
+            pbDeviceId = msg.pbDeviceId,
+            paDeviceId = deviceId,
+            timestamp = envelope.timestamp,
+            nonce = envelope.nonce,
+            iv = envelope.iv,
+            ciphertext = envelope.ciphertext,
+            tag = envelope.tag
+        )
+        val popOk = try {
+            val claimedPubKey = CryptoUtils.publicKeyFromBase64(msg.pbPublicKeyBase64)
+            CryptoUtils.verify(sigInput, envelope.signature, claimedPubKey)
+        } catch (_: Exception) {
+            false
+        }
+        if (!popOk) {
+            seenNonces.remove(nonceKey)
+            logAuthWarnThrottled(now, "PAIR_REQUEST dropped: PoP signature verification failed for ${msg.pbDeviceId}")
+            return null
+        }
+
+        return msg.pbDeviceId to msg
     }
+
+    override fun verifyAndDecryptPairConfirmEnvelope(
+        envelope: SignalingEnvelope,
+        expectedPaDeviceId: String,
+        expectedPaPkHash: String,
+        otpConfirmKey: ByteArray
+    ): SignalingMessage.PairConfirm? {
+        val now = timeProvider.currentTimeMillis()
+        if (!isEnvelopeFresh(envelope, now)) return null
+
+        val nonceKey = "pair-confirm|${envelope.nonce}"
+        if (!reserveNonce(nonceKey, envelope.timestamp, now)) return null
+
+        val aad = ProtocolV2.buildPairConfirmAad(expectedPaDeviceId, deviceId, envelope.timestamp, envelope.nonce)
+        val plainBytes = try {
+            CryptoUtils.decryptAesGcm(envelope.ciphertext, envelope.iv, envelope.tag, otpConfirmKey, aad)
+        } catch (e: Exception) {
+            seenNonces.remove(nonceKey)
+            logAuthWarnThrottled(now, "PAIR_CONFIRM GCM auth failed: ${e.javaClass.simpleName}")
+            return null
+        }
+
+        val msg = SignalingMessage.fromJson(String(plainBytes, Charsets.UTF_8)) as? SignalingMessage.PairConfirm
+        if (msg == null || msg.paDeviceId != expectedPaDeviceId || msg.paPublicKeyBase64.isBlank()) {
+            seenNonces.remove(nonceKey)
+            logAuthWarnThrottled(now, "PAIR_CONFIRM dropped: paDeviceId mismatch or malformed")
+            return null
+        }
+
+        // Verify PA public key fingerprint matches QR pkHash (defeats shared-link MitM)
+        val actualPkHash = try {
+            ProtocolV2.computePublicKeyHash(msg.paPublicKeyBase64)
+        } catch (_: Exception) {
+            ""
+        }
+        if (!ProtocolV2.constantTimeEquals(actualPkHash, expectedPaPkHash)) {
+            seenNonces.remove(nonceKey)
+            AppLogger.w("SecurityRepository", "PAIR_CONFIRM rejected: PA public key hash mismatch for $expectedPaDeviceId")
+            return null
+        }
+
+        // Verify PA Proof-of-Possession signature
+        val sigInput = ProtocolV2.buildPairConfirmSigInput(
+            paDeviceId = expectedPaDeviceId,
+            pbDeviceId = deviceId,
+            timestamp = envelope.timestamp,
+            nonce = envelope.nonce,
+            iv = envelope.iv,
+            ciphertext = envelope.ciphertext,
+            tag = envelope.tag
+        )
+        val popOk = try {
+            val paPubKey = CryptoUtils.publicKeyFromBase64(msg.paPublicKeyBase64)
+            CryptoUtils.verify(sigInput, envelope.signature, paPubKey)
+        } catch (_: Exception) {
+            false
+        }
+        if (!popOk) {
+            seenNonces.remove(nonceKey)
+            logAuthWarnThrottled(now, "PAIR_CONFIRM dropped: PoP signature invalid for $expectedPaDeviceId")
+            return null
+        }
+
+        return msg
+    }
+
+    private fun isEnvelopeFresh(envelope: SignalingEnvelope, now: Long): Boolean {
+        if (envelope.version != ProtocolV2.PROTOCOL_VERSION) return false
+        if (!ProtocolV2.NONCE_HEX_REGEX.matches(envelope.nonce)) return false
+        if (envelope.timestamp <= 0L) return false
+        if (envelope.timestamp < now - TIMESTAMP_TOLERANCE_MS) return false
+        if (envelope.timestamp > now + TIMESTAMP_TOLERANCE_MS) return false
+        return true
+    }
+
+    /**
+     * Atomically reserves [nonceKey] with a fail-closed upper bound of [MAX_SEEN_NONCES].
+     * Never evicts unexpired nonces.
+     */
+    private fun reserveNonce(nonceKey: String, envelopeTimestamp: Long, now: Long): Boolean {
+        val lastSweep = lastNonceSweepMs.get()
+        if (now - lastSweep >= NONCE_SWEEP_INTERVAL_MS || seenNonces.size >= MAX_SEEN_NONCES) {
+            if (lastNonceSweepMs.compareAndSet(lastSweep, now)) {
+                cleanOldNonces(now)
+            }
+        }
+        if (seenNonces.size >= MAX_SEEN_NONCES) {
+            cleanOldNonces(now)
+            if (seenNonces.size >= MAX_SEEN_NONCES) {
+                logAuthWarnThrottled(now, "Anti-replay nonce cache full ($MAX_SEEN_NONCES); failing closed")
+                return false
+            }
+        }
+        if (seenNonces.putIfAbsent(nonceKey, envelopeTimestamp) != null) {
+            AppLogger.d("SecurityRepository", "Envelope duplicate nonce discarded ($nonceKey)")
+            return false
+        }
+        return true
+    }
+
+    private fun cleanOldNonces(now: Long) {
+        seenNonces.entries.removeIf { (now - it.value) > NONCE_RETENTION_MS }
+    }
+
+    private fun logAuthWarnThrottled(now: Long, message: String) {
+        val last = lastAuthFailLogMs.get()
+        if (now - last >= AUTH_FAIL_LOG_THROTTLE_MS && lastAuthFailLogMs.compareAndSet(last, now)) {
+            AppLogger.w("SecurityRepository", message)
+        }
+    }
+
+    // --------------------------------------------------------- Settings
+
+    override fun isViewerAudioPlaybackEnabled(): Boolean =
+        prefs.getBoolean("viewer_audio_playback_enabled", false)
 
     override fun setViewerAudioPlaybackEnabled(enabled: Boolean) {
         prefs.edit { putBoolean("viewer_audio_playback_enabled", enabled) }
         AppLogger.i("SecurityRepository", "Viewer audio playback enabled: $enabled")
     }
 
-    override fun getNightModeSetting(): com.a0soft.gphone.camonitor.data.model.NightModeSetting {
-        val name = prefs.getString("night_mode_setting", com.a0soft.gphone.camonitor.data.model.NightModeSetting.AUTO.name)
-            ?: com.a0soft.gphone.camonitor.data.model.NightModeSetting.AUTO.name
+    override fun getNightModeSetting(): NightModeSetting {
+        val name = prefs.getString("night_mode_setting", NightModeSetting.AUTO.name) ?: NightModeSetting.AUTO.name
         return try {
-            com.a0soft.gphone.camonitor.data.model.NightModeSetting.valueOf(name)
+            NightModeSetting.valueOf(name)
         } catch (_: Exception) {
-            com.a0soft.gphone.camonitor.data.model.NightModeSetting.AUTO
+            NightModeSetting.AUTO
         }
     }
 
-    override fun setNightModeSetting(setting: com.a0soft.gphone.camonitor.data.model.NightModeSetting) {
+    override fun setNightModeSetting(setting: NightModeSetting) {
         prefs.edit { putString("night_mode_setting", setting.name) }
         AppLogger.i("SecurityRepository", "Night mode setting persisted: $setting")
     }
@@ -496,10 +882,11 @@ class DefaultSecurityRepository(
         val existing = raw?.split(",")?.mapNotNull { it.trim().toLongOrNull() } ?: emptyList()
         val updated = updateConnectDurationSamples(existing, durationMs)
         prefs.edit { putString("connect_durations_$cameraDeviceId", updated.joinToString(",")) }
-        AppLogger.i("SecurityRepository", "Recorded connect duration for $cameraDeviceId: ${durationMs}ms (rolling avg=${updated.sum() / updated.size}ms)")
+        AppLogger.i(
+            "SecurityRepository",
+            "Recorded connect duration for $cameraDeviceId: ${durationMs}ms (rolling avg=${updated.sum() / updated.size}ms)"
+        )
     }
 
-    private fun cleanOldNonces(now: Long) {
-        seenNonces.entries.removeIf { (now - it.value) > NONCE_RETENTION_MS }
-    }
+    internal fun seenNoncesCount(): Int = seenNonces.size
 }

@@ -1,5 +1,6 @@
 import { APP_CONFIG } from "./config.js";
-import { generateIdentityKeyPair, importPrivateKeysFromPkcs8, randomUuid } from "./crypto.js";
+import { evictPeerKey, generateIdentityKeyPair, randomUuid } from "./crypto.js";
+import { logger } from "./logger.js";
 import { sanitizeDeviceName } from "./ui.js";
 
 export const MAX_PAIRED_CAMERAS = APP_CONFIG.limits.maxPairedCameras;
@@ -8,7 +9,7 @@ export const MIN_VALID_CONNECT_DURATION_MS = 100;
 export const MAX_VALID_CONNECT_DURATION_MS = 30_000;
 
 const DB_NAME = "cammonitor_web_db";
-const DB_VERSION = 1;
+const DB_VERSION = 2; // v2.0.0 clean wipe of legacy v1 pairings & identity
 const STORE_IDENTITY = "identity";
 const STORE_CAMERAS = "paired_cameras";
 const STORE_SETTINGS = "settings";
@@ -37,8 +38,11 @@ function openIdb() {
       return;
     }
     const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
+    req.onupgradeneeded = (event) => {
       const db = req.result;
+      const oldVersion = event.oldVersion || 0;
+      const tx = req.transaction;
+
       if (!db.objectStoreNames.contains(STORE_IDENTITY)) {
         db.createObjectStore(STORE_IDENTITY, { keyPath: "id" });
       }
@@ -47,6 +51,15 @@ function openIdb() {
       }
       if (!db.objectStoreNames.contains(STORE_SETTINGS)) {
         db.createObjectStore(STORE_SETTINGS, { keyPath: "key" });
+      }
+
+      // Breaking Protocol v2 upgrade: retire legacy v1 identity, any legacy plaintext pkcs8, and v1 pairings.
+      if (oldVersion > 0 && oldVersion < 2 && tx) {
+        try {
+          tx.objectStore(STORE_CAMERAS).clear();
+          tx.objectStore(STORE_IDENTITY).clear();
+          logger.i("Storage", "Migrated IndexedDB to Protocol v2: cleared legacy v1 identity & paired cameras");
+        } catch (_) {}
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -70,27 +83,13 @@ function idbTx(db, storeName, mode, fn) {
   });
 }
 
-async function resolveIdentityHandles(record) {
-  if (record.ecdsaPrivateKey && record.ecdhPrivateKey) {
-    return record;
-  }
-  if (record.privateKeyPkcs8) {
-    const { ecdsaPrivateKey, ecdhPrivateKey } = await importPrivateKeysFromPkcs8(record.privateKeyPkcs8);
-    return {
-      ...record,
-      ecdsaPrivateKey,
-      ecdhPrivateKey
-    };
-  }
-  return null;
-}
-
-export function createMemoryStore() {
+export function createMemoryStore({ ephemeral = false } = {}) {
   let identity = null;
   const cameras = new Map();
   const settings = new Map();
 
   return {
+    isEphemeral: () => ephemeral,
     async getOrCreateIdentity(defaultName = "Web Viewer") {
       if (identity) return identity;
       const kp = await generateIdentityKeyPair({ keepPkcs8: false });
@@ -111,7 +110,9 @@ export function createMemoryStore() {
       return identity;
     },
     async listCameras() {
-      return Array.from(cameras.values()).sort((a, b) => (b.lastConnectedAt || 0) - (a.lastConnectedAt || 0) || (b.pairedTimestamp || 0) - (a.pairedTimestamp || 0));
+      return Array.from(cameras.values()).sort(
+        (a, b) => (b.lastConnectedAt || 0) - (a.lastConnectedAt || 0) || (b.pairedTimestamp || 0) - (a.pairedTimestamp || 0)
+      );
     },
     async getCamera(deviceId) {
       return cameras.get(deviceId) || null;
@@ -126,6 +127,7 @@ export function createMemoryStore() {
         deviceId: cam.deviceId,
         name: sanitizeDeviceName(cam.name, "Camera"),
         publicKeyBase64: cam.publicKeyBase64,
+        broker: cam.broker ?? prev?.broker ?? null,
         pairedTimestamp: cam.pairedTimestamp ?? prev?.pairedTimestamp ?? Date.now(),
         lastConnectedAt: cam.lastConnectedAt ?? prev?.lastConnectedAt ?? null,
         connectDurationsMs: cam.connectDurationsMs ?? prev?.connectDurationsMs ?? [],
@@ -142,7 +144,11 @@ export function createMemoryStore() {
       return next;
     },
     async deleteCamera(deviceId) {
+      const prev = cameras.get(deviceId);
       cameras.delete(deviceId);
+      if (prev?.publicKeyBase64) {
+        evictPeerKey(prev.publicKeyBase64, identity?.ecdhPrivateKey || null);
+      }
     },
     async recordConnectDuration(deviceId, durationMs, connectedAt = Date.now()) {
       const prev = cameras.get(deviceId);
@@ -170,25 +176,65 @@ export function createMemoryStore() {
 export function createIndexedDbStore() {
   let dbPromise = null;
   let cachedIdentity = null;
+  let camerasCache = null; // In-memory O(1) paired camera cache (MQTT DoS defense)
+  let camerasCachePromise = null;
+  let memoryFallback = null;
+
+  function failClosedToMemory(reason) {
+    if (!memoryFallback) {
+      logger.e("Storage", `Fail-closed to memory-only storage (${reason}); private keys will never be written in plaintext`);
+      memoryFallback = createMemoryStore({ ephemeral: true });
+    }
+    return memoryFallback;
+  }
 
   async function db() {
+    if (memoryFallback) return null;
     if (!dbPromise) {
-      dbPromise = openIdb();
+      dbPromise = openIdb().catch((err) => {
+        failClosedToMemory(err?.message || "IndexedDB open error");
+        return null;
+      });
     }
     return dbPromise;
   }
 
-  return {
-    async getOrCreateIdentity(defaultName = "Web Viewer") {
-      if (cachedIdentity) return cachedIdentity;
-      const database = await db();
-      const existing = await idbTx(database, STORE_IDENTITY, "readonly", (s) => s.get(IDENTITY_KEY));
-      if (existing) {
-        const resolved = await resolveIdentityHandles(existing);
-        if (resolved) {
-          cachedIdentity = resolved;
-          return resolved;
+  async function ensureCamerasCacheLoaded() {
+    if (camerasCache) return camerasCache;
+    if (!camerasCachePromise) {
+      camerasCachePromise = (async () => {
+        const database = await db();
+        if (!database) return null;
+        const all = await idbTx(database, STORE_CAMERAS, "readonly", (s) => s.getAll());
+        const map = new Map();
+        for (const cam of all || []) {
+          if (cam && cam.deviceId) {
+            map.set(cam.deviceId, cam);
+          }
         }
+        camerasCache = map;
+        return camerasCache;
+      })().finally(() => {
+        camerasCachePromise = null;
+      });
+    }
+    return camerasCachePromise;
+  }
+
+  return {
+    isEphemeral: () => Boolean(memoryFallback),
+
+    async getOrCreateIdentity(defaultName = "Web Viewer") {
+      if (memoryFallback) return memoryFallback.getOrCreateIdentity(defaultName);
+      if (cachedIdentity) return cachedIdentity;
+
+      const database = await db();
+      if (!database) return memoryFallback.getOrCreateIdentity(defaultName);
+
+      const existing = await idbTx(database, STORE_IDENTITY, "readonly", (s) => s.get(IDENTITY_KEY));
+      if (existing && existing.ecdsaPrivateKey && existing.ecdhPrivateKey && !existing.privateKeyPkcs8) {
+        cachedIdentity = existing;
+        return existing;
       }
 
       const kp = await generateIdentityKeyPair({ keepPkcs8: false });
@@ -207,92 +253,100 @@ export function createIndexedDbStore() {
         cachedIdentity = record;
         return record;
       } catch (err) {
-        if (err && err.name === "DataCloneError") {
-          const fallbackKp = await generateIdentityKeyPair({ keepPkcs8: true });
-          const fallbackRecord = {
-            id: IDENTITY_KEY,
-            deviceId: record.deviceId,
-            deviceName: record.deviceName,
-            publicKeySpkiBase64: fallbackKp.publicKeySpkiBase64,
-            privateKeyPkcs8: fallbackKp.privateKeyPkcs8,
-            createdAt: record.createdAt
-          };
-          await idbTx(database, STORE_IDENTITY, "readwrite", (s) => s.put(fallbackRecord));
-          cachedIdentity = {
-            ...fallbackRecord,
-            ecdsaPrivateKey: fallbackKp.ecdsaPrivateKey,
-            ecdhPrivateKey: fallbackKp.ecdhPrivateKey
-          };
-          return cachedIdentity;
-        }
-        throw err;
+        // Fail closed: NEVER persist raw PKCS#8 private key material to IndexedDB.
+        const mem = failClosedToMemory(err?.name || err?.message || "CryptoKey structured clone failed");
+        cachedIdentity = await mem.getOrCreateIdentity(defaultName);
+        return cachedIdentity;
       }
     },
 
     async setDeviceName(name) {
+      if (memoryFallback) return memoryFallback.setDeviceName(name);
       const current = await this.getOrCreateIdentity();
+      if (memoryFallback) return memoryFallback.setDeviceName(name);
       const updated = { ...current, deviceName: sanitizeDeviceName(name, current.deviceName) };
       const database = await db();
-      const toStore = { ...updated };
-      if (toStore.privateKeyPkcs8) {
-        delete toStore.ecdsaPrivateKey;
-        delete toStore.ecdhPrivateKey;
-      }
-      await idbTx(database, STORE_IDENTITY, "readwrite", (s) => s.put(toStore));
+      if (!database) return memoryFallback.setDeviceName(name);
+      await idbTx(database, STORE_IDENTITY, "readwrite", (s) => s.put(updated));
       cachedIdentity = updated;
       return updated;
     },
 
     async listCameras() {
-      const database = await db();
-      const all = await idbTx(database, STORE_CAMERAS, "readonly", (s) => s.getAll());
-      return (all || []).sort(
+      if (memoryFallback) return memoryFallback.listCameras();
+      const cache = await ensureCamerasCacheLoaded();
+      if (!cache) return memoryFallback.listCameras();
+      return Array.from(cache.values()).sort(
         (a, b) => (b.lastConnectedAt || 0) - (a.lastConnectedAt || 0) || (b.pairedTimestamp || 0) - (a.pairedTimestamp || 0)
       );
     },
 
     async getCamera(deviceId) {
-      const database = await db();
-      return (await idbTx(database, STORE_CAMERAS, "readonly", (s) => s.get(deviceId))) || null;
+      if (memoryFallback) return memoryFallback.getCamera(deviceId);
+      const cache = await ensureCamerasCacheLoaded();
+      if (!cache) return memoryFallback.getCamera(deviceId);
+      return cache.get(deviceId) || null;
     },
 
     async saveCamera(cam) {
-      const database = await db();
-      const all = await idbTx(database, STORE_CAMERAS, "readonly", (s) => s.getAll());
-      const prev = (all || []).find((c) => c.deviceId === cam.deviceId) || null;
-      if (!prev && (all || []).length >= MAX_PAIRED_CAMERAS) {
+      if (memoryFallback) return memoryFallback.saveCamera(cam);
+      const cache = await ensureCamerasCacheLoaded();
+      if (!cache) return memoryFallback.saveCamera(cam);
+      const prev = cache.get(cam.deviceId) || null;
+      if (!prev && cache.size >= MAX_PAIRED_CAMERAS) {
         return false;
       }
       const next = {
         deviceId: cam.deviceId,
         name: sanitizeDeviceName(cam.name, "Camera"),
         publicKeyBase64: cam.publicKeyBase64,
+        broker: cam.broker ?? prev?.broker ?? null,
         pairedTimestamp: cam.pairedTimestamp ?? prev?.pairedTimestamp ?? Date.now(),
         lastConnectedAt: cam.lastConnectedAt ?? prev?.lastConnectedAt ?? null,
         connectDurationsMs: cam.connectDurationsMs ?? prev?.connectDurationsMs ?? [],
         audioEnabled: cam.audioEnabled ?? prev?.audioEnabled ?? false,
         nightModeSetting: cam.nightModeSetting ?? prev?.nightModeSetting ?? "AUTO"
       };
+      const database = await db();
+      if (!database) return memoryFallback.saveCamera(cam);
       await idbTx(database, STORE_CAMERAS, "readwrite", (s) => s.put(next));
+      cache.set(cam.deviceId, next);
       return true;
     },
 
     async updateCamera(deviceId, patch) {
-      const prev = await this.getCamera(deviceId);
+      if (memoryFallback) return memoryFallback.updateCamera(deviceId, patch);
+      const cache = await ensureCamerasCacheLoaded();
+      if (!cache) return memoryFallback.updateCamera(deviceId, patch);
+      const prev = cache.get(deviceId);
       if (!prev) return null;
       const next = { ...prev, ...patch, deviceId };
       const database = await db();
+      if (!database) return memoryFallback.updateCamera(deviceId, patch);
       await idbTx(database, STORE_CAMERAS, "readwrite", (s) => s.put(next));
+      cache.set(deviceId, next);
       return next;
     },
 
     async deleteCamera(deviceId) {
+      if (memoryFallback) return memoryFallback.deleteCamera(deviceId);
+      const cache = await ensureCamerasCacheLoaded();
+      if (!cache) return memoryFallback.deleteCamera(deviceId);
+      const prev = cache.get(deviceId);
       const database = await db();
+      if (!database) return memoryFallback.deleteCamera(deviceId);
       await idbTx(database, STORE_CAMERAS, "readwrite", (s) => s.delete(deviceId));
+      cache.delete(deviceId);
+      if (prev?.publicKeyBase64) {
+        evictPeerKey(prev.publicKeyBase64, cachedIdentity?.ecdhPrivateKey || null);
+      }
     },
 
     async recordConnectDuration(deviceId, durationMs, connectedAt = Date.now()) {
-      const prev = await this.getCamera(deviceId);
+      if (memoryFallback) return memoryFallback.recordConnectDuration(deviceId, durationMs, connectedAt);
+      const cache = await ensureCamerasCacheLoaded();
+      if (!cache) return memoryFallback.recordConnectDuration(deviceId, durationMs, connectedAt);
+      const prev = cache.get(deviceId);
       if (!prev) return null;
       const next = {
         ...prev,
@@ -300,22 +354,29 @@ export function createIndexedDbStore() {
         connectDurationsMs: updateConnectDurationSamples(prev.connectDurationsMs, durationMs)
       };
       const database = await db();
+      if (!database) return memoryFallback.recordConnectDuration(deviceId, durationMs, connectedAt);
       await idbTx(database, STORE_CAMERAS, "readwrite", (s) => s.put(next));
+      cache.set(deviceId, next);
       return next;
     },
 
     async getSetting(key, fallback = null) {
+      if (memoryFallback) return memoryFallback.getSetting(key, fallback);
       const database = await db();
+      if (!database) return memoryFallback.getSetting(key, fallback);
       const row = await idbTx(database, STORE_SETTINGS, "readonly", (s) => s.get(key));
       return row ? row.value : fallback;
     },
 
     async setSetting(key, value) {
+      if (memoryFallback) return memoryFallback.setSetting(key, value);
       const database = await db();
+      if (!database) return memoryFallback.setSetting(key, value);
       await idbTx(database, STORE_SETTINGS, "readwrite", (s) => s.put({ key, value }));
     },
 
     async requestPersistentStorage() {
+      if (memoryFallback) return false;
       try {
         if (globalThis.navigator?.storage?.persist) {
           return await globalThis.navigator.storage.persist();

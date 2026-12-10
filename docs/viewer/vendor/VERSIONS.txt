@@ -6,9 +6,11 @@ CamMonitor Web Viewer Vendored Dependencies
    Source file: dist/mqtt.min.js
    License: MIT
    SHA-256: 75873D04A6400BBBAC093B3602CAF06F44ED92EE032925E1F4F21C03EBA05A4E
+   SRI (SHA-384): sha384-ilRYg/zm2XqUafLvBoGVk40UfNRnvUkYMy+e/JPo4YgsFR6X9Q3jYEkqFQXquX4r
 
 2. jsQR.js
    Package: jsqr@1.4.0 (https://www.npmjs.com/package/jsqr)
    Source file: dist/jsQR.js
    License: Apache-2.0
    SHA-256: BC40C8A15196236B2314DB0856F72CA0B49980CD5413B8C852A7349F5FEE0859
+   SRI (SHA-384): sha384-b5Ya4Bq3qCyz39m2ISh+4DxjAIljdeFwK/BsXLuj9gugaNwAcj/ia15fxNZL9Nlx

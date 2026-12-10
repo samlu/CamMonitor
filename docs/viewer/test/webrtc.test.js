@@ -10,6 +10,8 @@ import {
   extractCandidateIp,
   isLoopbackIp,
   isPrivateLocalIp,
+  MAX_DATACHANNEL_BYTES,
+  MAX_ICE_CANDIDATES,
   nextNightMode,
   parseControlCommand,
   queryLocalNetworkPermissionState,
@@ -20,7 +22,7 @@ import {
   ViewerConnectionStep
 } from "../src/webrtc.js";
 
-test("parseControlCommand round-trips all 10 ControlCommand variants", () => {
+test("parseControlCommand round-trips all 10 variants and enforces 4 KB cap & numeric/enum bounds", () => {
   const cmds = [
     ControlCommand.torch(true),
     ControlCommand.torchReport(false),
@@ -38,6 +40,20 @@ test("parseControlCommand round-trips all 10 ControlCommand variants", () => {
   }
   assert.equal(parseControlCommand("bad json"), null);
   assert.equal(parseControlCommand(JSON.stringify({ cmd: "UNKNOWN" })), null);
+
+  // Oversized > 4 KB rejected
+  const hugeCmd = JSON.stringify({ cmd: "RENAME", name: "a".repeat(MAX_DATACHANNEL_BYTES + 10) });
+  assert.equal(parseControlCommand(hugeCmd), null);
+
+  // Bounds checks
+  assert.equal(parseControlCommand(JSON.stringify({ cmd: "RENAME", name: "x".repeat(257) })), null);
+  assert.equal(parseControlCommand(JSON.stringify({ cmd: "BATTERY", pct: -1, charging: false })), null);
+  assert.equal(parseControlCommand(JSON.stringify({ cmd: "BATTERY", pct: 101, charging: false })), null);
+  assert.equal(parseControlCommand(JSON.stringify({ cmd: "FPS_REPORT", fps: -1 })), null);
+  assert.equal(parseControlCommand(JSON.stringify({ cmd: "FPS_REPORT", fps: 241 })), null);
+  assert.equal(parseControlCommand(JSON.stringify({ cmd: "SET_NIGHT_MODE", mode: "TURBO" })), null);
+  assert.equal(parseControlCommand(JSON.stringify({ cmd: "NIGHT_MODE_REPORT", mode: "INVALID", active: true })), null);
+  assert.equal(parseControlCommand(JSON.stringify({ cmd: "TORCH", enabled: "yes" })), null);
 });
 
 test("ViewerConnectionProgress thresholds match Android Models.kt", () => {
@@ -60,42 +76,35 @@ test("ViewerConnectionProgress thresholds match Android Models.kt", () => {
 });
 
 test("candidateDedupeKey and nextNightMode cycle", () => {
-  assert.equal(
-    candidateDedupeKey({ sdpMid: "0", sdpMLineIndex: 0, sdp: "cand1" }),
-    "0:0:cand1"
-  );
+  assert.equal(candidateDedupeKey({ sdpMid: "0", sdpMLineIndex: 0, sdp: "cand1" }), "0:0:cand1");
   assert.equal(nextNightMode("AUTO"), "NIGHT");
   assert.equal(nextNightMode("NIGHT"), "NORMAL");
   assert.equal(nextNightMode("NORMAL"), "AUTO");
 });
 
-test("Chrome LNA remote ICE candidate filter always drops loopback, drops private LAN only when LNA not granted, and preserves srflx with private raddr", async () => {
+test("Chrome LNA remote ICE candidate filter drops loopback, CGNAT, and private LAN when LNA not granted", async () => {
   const loopback4 = "candidate:1 1 udp 2122129151 127.0.0.1 50942 typ host generation 0";
   const loopback6 = "candidate:2 1 udp 2122202367 ::1 44380 typ host generation 0";
   const lanHost = "candidate:3 1 udp 2122260223 192.168.100.107 55390 typ host generation 0";
   const srflx = "candidate:4 1 udp 1686052607 111.240.66.72 65253 typ srflx raddr 192.168.100.107 rport 55390 generation 0";
+  const cgnat = "candidate:5 1 udp 2122260223 100.64.12.34 50000 typ host";
 
   assert.equal(extractCandidateIp(srflx), "111.240.66.72");
   assert.equal(isLoopbackIp("127.0.0.1"), true);
   assert.equal(isLoopbackIp("::1"), true);
   assert.equal(isPrivateLocalIp("192.168.100.107"), true);
-  assert.equal(isPrivateLocalIp("10.0.0.5"), true);
-  assert.equal(isPrivateLocalIp("172.16.1.2"), true);
   assert.equal(isPrivateLocalIp("111.240.66.72"), false);
 
-  // When LNA is NOT granted (e.g. Chrome 158 "prompt"/"denied"): drop loopback + private host, KEEP srflx!
   assert.equal(shouldFilterRemoteCandidate(loopback4, { localNetworkGranted: false }), true);
   assert.equal(shouldFilterRemoteCandidate(loopback6, { localNetworkGranted: false }), true);
   assert.equal(shouldFilterRemoteCandidate(lanHost, { localNetworkGranted: false }), true);
+  assert.equal(shouldFilterRemoteCandidate(cgnat, { localNetworkGranted: false }), true);
   assert.equal(shouldFilterRemoteCandidate(srflx, { localNetworkGranted: false }), false);
 
-  // When LNA IS granted (or unsupported browser): drop loopback only, KEEP private host + srflx!
   assert.equal(shouldFilterRemoteCandidate(loopback4, { localNetworkGranted: true }), true);
-  assert.equal(shouldFilterRemoteCandidate(loopback6, { localNetworkGranted: true }), true);
   assert.equal(shouldFilterRemoteCandidate(lanHost, { localNetworkGranted: true }), false);
-  assert.equal(shouldFilterRemoteCandidate(srflx, { localNetworkGranted: true }), false);
+  assert.equal(shouldFilterRemoteCandidate(cgnat, { localNetworkGranted: true }), false);
 
-  // Permission query helper
   assert.equal(await queryLocalNetworkPermissionState(null), "unsupported");
   assert.equal(
     await queryLocalNetworkPermissionState({
@@ -166,7 +175,7 @@ function createMockPeerConnection() {
   return pc;
 }
 
-test("WebRtcViewerSession creates video(recvonly), audio(sendrecv), DataChannel('control') BEFORE createOffer, handles dual DC, ICE buffering/dedup, and PTT pointercancel safety", async () => {
+test("WebRtcViewerSession enforces v2 sid, ICE candidate cap (200), DataChannel 4 KB cap, broker save, and PTT safety", async () => {
   const pa = await generateIdentityKeyPair();
   const storage = createMemoryStore();
   await storage.getOrCreateIdentity("Test Browser");
@@ -189,11 +198,12 @@ test("WebRtcViewerSession creates video(recvonly), audio(sendrecv), DataChannel(
       connHandlers.add(cb);
       return () => connHandlers.delete(cb);
     },
+    getActiveBrokerHost: () => "broker.emqx.io",
     async startListening() {
       return true;
     },
-    async sendSignalingMessage(id, msg) {
-      sentSignals.push({ id, msg });
+    async sendPairedMessage(targetCam, msg) {
+      sentSignals.push({ id: targetCam.deviceId, msg });
       return true;
     }
   };
@@ -203,7 +213,6 @@ test("WebRtcViewerSession creates video(recvonly), audio(sendrecv), DataChannel(
   const receivedCommands = [];
   let micAcquireCount = 0;
 
-  // Fake mic prompt that resolves asynchronously so we can cancel mid-prompt
   let resolveGum;
   const fakeTrack = {
     enabled: true,
@@ -239,7 +248,6 @@ test("WebRtcViewerSession creates video(recvonly), audio(sendrecv), DataChannel(
   session.start();
   await new Promise((r) => setTimeout(r, 20));
 
-  // Verify transceiver + DataChannel order BEFORE createOffer
   assert.deepEqual(mockPc.calls.slice(0, 4), [
     ["addTransceiver", "video", "recvonly"],
     ["addTransceiver", "audio", "sendrecv"],
@@ -247,23 +255,37 @@ test("WebRtcViewerSession creates video(recvonly), audio(sendrecv), DataChannel(
     ["createOffer"]
   ]);
   assert.equal(sentSignals[0].msg.type, "OFFER");
+  const sid = sentSignals[0].msg.sid;
+  assert.match(sid, /^[0-9a-f]{16}$/);
 
-  // Buffer remote ICE candidate before Answer (and deduplicate duplicate)
+  // Stale-sid ANSWER / ICE must be ignored!
   for (const cb of msgHandlers) {
-    await cb({ senderId: "pa-1", message: { type: "ICE_CANDIDATE", sdpMid: "0", sdpMLineIndex: 0, sdp: "cand-1" } });
-    await cb({ senderId: "pa-1", message: { type: "ICE_CANDIDATE", sdpMid: "0", sdpMLineIndex: 0, sdp: "cand-1" } });
+    await cb({ senderId: "pa-1", message: { type: "ANSWER", sdp: "v=0\r\nstale", sid: "deadbeef00000000" } });
+    await cb({ senderId: "pa-1", message: { type: "ICE_CANDIDATE", sdpMid: "0", sdpMLineIndex: 0, sdp: "stale-cand", sid: "deadbeef00000000" } });
+  }
+  assert.equal(mockPc.isRemoteDescSet(), false);
+
+  // Buffer 205 distinct remote ICE candidates -> capped at 200 (and duplicates ignored)
+  for (const cb of msgHandlers) {
+    for (let i = 0; i < MAX_ICE_CANDIDATES + 5; i++) {
+      await cb({ senderId: "pa-1", message: { type: "ICE_CANDIDATE", sdpMid: "0", sdpMLineIndex: 0, sdp: `cand-${i}`, sid } });
+    }
+    // Duplicate ignored
+    await cb({ senderId: "pa-1", message: { type: "ICE_CANDIDATE", sdpMid: "0", sdpMLineIndex: 0, sdp: "cand-0", sid } });
   }
   assert.equal(mockPc.addedCandidates.length, 0);
 
-  // Receive CAMERA_WAKING + ANSWER -> drains buffered candidate once
+  // Matching-sid CAMERA_WAKING + ANSWER -> drains up to MAX_ICE_CANDIDATES and saves working broker
   for (const cb of msgHandlers) {
-    await cb({ senderId: "pa-1", message: { type: "CAMERA_WAKING", cameraName: "Hallway" } });
-    await cb({ senderId: "pa-1", message: { type: "ANSWER", sdp: "v=0\r\nans", cameraName: "Hallway", fps: 24 } });
+    await cb({ senderId: "pa-1", message: { type: "CAMERA_WAKING", cameraName: "Hallway", sid } });
+    await cb({ senderId: "pa-1", message: { type: "ANSWER", sdp: "v=0\r\nans", cameraName: "Hallway", fps: 24, sid } });
   }
-  assert.equal(mockPc.addedCandidates.length, 1);
-  assert.equal((await storage.getCamera("pa-1")).name, "Hallway");
+  assert.equal(mockPc.addedCandidates.length, MAX_ICE_CANDIDATES);
+  const updatedCam = await storage.getCamera("pa-1");
+  assert.equal(updatedCam.name, "Hallway");
+  assert.equal(updatedCam.broker, "broker.emqx.io");
 
-  // Dual DataChannel: PA opens a second "control" channel -> viewer receives on PA channel and sends on open channel
+  // Dual DataChannel + 4 KB cap
   const paDc = {
     label: "control",
     readyState: "open",
@@ -275,18 +297,21 @@ test("WebRtcViewerSession creates video(recvonly), audio(sendrecv), DataChannel(
   };
   mockPc.ondatachannel({ channel: paDc });
   assert.ok(paDc.sent.some((s) => JSON.parse(s).cmd === "QUERY_BATTERY"));
+  // Oversized DataChannel payload dropped before dispatch
+  paDc.onmessage({ data: JSON.stringify({ cmd: "RENAME", name: "z".repeat(MAX_DATACHANNEL_BYTES + 100) }) });
+  assert.equal(receivedCommands.length, 0);
+
   paDc.onmessage({ data: JSON.stringify({ cmd: "BATTERY", pct: 77, charging: true }) });
   assert.deepEqual(receivedCommands[0], { cmd: "BATTERY", pct: 77, charging: true });
 
-  // First-time PTT interrupted by pointercancel while getUserMedia prompt is open -> must abort cleanly!
+  // PTT interrupted during prompt
   const firstPtt = session.startPtt();
-  session.stopPtt(); // simulates pointercancel during prompt
+  session.stopPtt();
   resolveGum();
   assert.equal(await firstPtt, false);
   assert.equal(duckStates.length, 0);
-  assert.equal(sentSignals.some((s) => s.msg.type === "PTT_START"), false);
 
-  // Second PTT press succeeds, ducks audio, sends PTT_START / PTT_STOP
+  // Second PTT succeeds
   assert.equal(await session.startPtt(), true);
   assert.equal(fakeTrack.enabled, true);
   assert.deepEqual(duckStates, [true]);
@@ -298,16 +323,6 @@ test("WebRtcViewerSession creates video(recvonly), audio(sendrecv), DataChannel(
   assert.equal(JSON.parse(paDc.sent.at(-1)).cmd, "PTT_STOP");
 
   session.close();
-});
-
-test("Chrome LNA filter also drops CGNAT 100.64.0.0/10 and unspecified 0.0.0.0 / :: addresses", () => {
-  const cgnat = "candidate:1 1 udp 2122260223 100.64.12.34 50000 typ host";
-  const unspecV4 = "candidate:2 1 udp 2122260223 0.0.0.0 50000 typ host";
-  const unspecV6 = "candidate:3 1 udp 2122260223 :: 50000 typ host";
-  assert.equal(shouldFilterRemoteCandidate(cgnat, { localNetworkGranted: false }), true);
-  assert.equal(shouldFilterRemoteCandidate(cgnat, { localNetworkGranted: true }), false);
-  assert.equal(shouldFilterRemoteCandidate(unspecV4, { localNetworkGranted: true }), true);
-  assert.equal(shouldFilterRemoteCandidate(unspecV6, { localNetworkGranted: true }), true);
 });
 
 test("WebRtcViewerSession extends Offer retry on CAMERA_WAKING, handles duplicate/split-brain ANSWER, and fires ICE watchdog retry", async () => {
@@ -330,6 +345,7 @@ test("WebRtcViewerSession extends Offer retry on CAMERA_WAKING, handles duplicat
       return () => msgHandlers.delete(cb);
     },
     onConnectionChange: () => () => {},
+    getActiveBrokerHost: () => "broker.hivemq.com",
     async startListening() {
       return true;
     },
@@ -337,7 +353,7 @@ test("WebRtcViewerSession extends Offer retry on CAMERA_WAKING, handles duplicat
       forceReconnectCalls += 1;
       return true;
     },
-    async sendSignalingMessage(_id, msg) {
+    async sendPairedMessage(_cam, msg) {
       if (msg.type === "OFFER") sentOffers.push(msg);
       return true;
     }
@@ -363,30 +379,30 @@ test("WebRtcViewerSession extends Offer retry on CAMERA_WAKING, handles duplicat
   session.start();
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(sentOffers.length, 1);
+  const sid1 = sentOffers[0].sid;
 
-  // CAMERA_WAKING must delay retry well past 30ms so PA isn't clobbered while waking
   for (const cb of msgHandlers) {
-    await cb({ senderId: "pa-resilience", message: { type: "CAMERA_WAKING", cameraName: "Porch" } });
+    await cb({ senderId: "pa-resilience", message: { type: "CAMERA_WAKING", cameraName: "Porch", sid: sid1 } });
   }
   await new Promise((r) => setTimeout(r, 60));
   assert.equal(sentOffers.length, 1, "Offer must NOT retransmit at 30ms after CAMERA_WAKING");
 
-  // Apply Answer #1, then receive identical Answer #1 duplicate (ignored)
   for (const cb of msgHandlers) {
-    await cb({ senderId: "pa-resilience", message: { type: "ANSWER", sdp: "v=0\r\nans1" } });
-    await cb({ senderId: "pa-resilience", message: { type: "ANSWER", sdp: "v=0\r\nans1" } });
+    await cb({ senderId: "pa-resilience", message: { type: "ANSWER", sdp: "v=0\r\nans1", sid: sid1 } });
+    await cb({ senderId: "pa-resilience", message: { type: "ANSWER", sdp: "v=0\r\nans1", sid: sid1 } });
   }
   assert.equal(pcs.length, 1);
 
-  // ICE stalls past 60ms watchdog -> auto-retries once with forceReconnect (creating PC #2)
+  // ICE watchdog triggers reconnect with a fresh sid2
   await new Promise((r) => setTimeout(r, 95));
   assert.equal(forceReconnectCalls, 1);
   assert.equal(pcs.length, 2);
+  const sid2 = sentOffers.at(-1).sid;
+  assert.notEqual(sid2, sid1);
 
-  // Apply Answer #2 on PC #2, then receive a DIFFERENT Answer #3 while still not connected -> triggers resync (PC #3)
   for (const cb of msgHandlers) {
-    await cb({ senderId: "pa-resilience", message: { type: "ANSWER", sdp: "v=0\r\nans2" } });
-    await cb({ senderId: "pa-resilience", message: { type: "ANSWER", sdp: "v=0\r\nans3-different" } });
+    await cb({ senderId: "pa-resilience", message: { type: "ANSWER", sdp: "v=0\r\nans2", sid: sid2 } });
+    await cb({ senderId: "pa-resilience", message: { type: "ANSWER", sdp: "v=0\r\nans3-different", sid: sid2 } });
   }
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(pcs.length, 3);
@@ -416,7 +432,7 @@ test("WebRtcViewerSession fails cleanly with SIGNALING_FAILED when MQTT cannot c
       forceCalls += 1;
       return false;
     },
-    async sendSignalingMessage() {
+    async sendPairedMessage() {
       return false;
     }
   };

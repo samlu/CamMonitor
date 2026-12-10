@@ -9,6 +9,7 @@ import android.util.Range
 import android.view.Surface
 import com.a0soft.gphone.camonitor.config.AppConfig
 import com.a0soft.gphone.camonitor.data.model.ControlCommand
+import com.a0soft.gphone.camonitor.data.security.ProtocolV2
 import com.a0soft.gphone.camonitor.log.AppLogger
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,7 +41,7 @@ class WebRtcManager(private val context: Context) {
     private val peerConnections = java.util.concurrent.ConcurrentHashMap<String, PeerConnection>()
     private val peerConnectionStates = java.util.concurrent.ConcurrentHashMap<String, PeerConnection.PeerConnectionState>()
     private val peerConnectionGenerations = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    private val dataChannels = java.util.concurrent.ConcurrentHashMap<String, DataChannel>()
+    private val dataChannels = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CopyOnWriteArrayList<DataChannel>>()
 
     // Flows
     private val _incomingIceCandidates = MutableSharedFlow<Pair<String, IceCandidate>>(extraBufferCapacity = 32)
@@ -338,7 +339,14 @@ class WebRtcManager(private val context: Context) {
             peerConnections.values.forEach { it.dispose() }
             peerConnections.clear()
             peerConnectionStates.clear()
-            dataChannels.values.forEach { it.dispose() }
+            dataChannels.values.forEach { list ->
+                list.forEach { dc ->
+                    runCatching {
+                        dc.unregisterObserver()
+                        dc.dispose()
+                    }
+                }
+            }
             dataChannels.clear()
             remoteDescriptionSetPeers.clear()
             _activeViewersCount.value = 0
@@ -550,7 +558,10 @@ class WebRtcManager(private val context: Context) {
     }
 
     private fun setupDataChannel(peerId: String, dc: DataChannel) {
-        dataChannels[peerId] = dc
+        val list = dataChannels.getOrPut(peerId) { java.util.concurrent.CopyOnWriteArrayList() }
+        if (list.none { it === dc }) {
+            list.add(dc)
+        }
         fun sendInitialStatusIfOpen() {
             if (dc.state() == DataChannel.State.OPEN) {
                 val isCamera = localVideoTrack != null
@@ -615,17 +626,27 @@ class WebRtcManager(private val context: Context) {
             override fun onBufferedAmountChange(previousAmount: Long) {}
 
             override fun onStateChange() {
-                AppLogger.i(tag, "DataChannel state for $peerId: ${dc.state()}")
-                sendInitialStatusIfOpen()
+                val state = dc.state()
+                AppLogger.i(tag, "DataChannel state for $peerId: $state")
+                if (state == DataChannel.State.CLOSED) {
+                    dataChannels[peerId]?.removeAll { it === dc }
+                } else {
+                    sendInitialStatusIfOpen()
+                }
             }
 
             override fun onMessage(buffer: DataChannel.Buffer) {
-                val data = ByteArray(buffer.data.remaining())
+                val remaining = buffer.data.remaining()
+                if (remaining > ProtocolV2.MAX_DATACHANNEL_BYTES) {
+                    AppLogger.w(tag, "Dropped oversized DataChannel message from $peerId ($remaining bytes)")
+                    return
+                }
+                val data = ByteArray(remaining)
                 buffer.data.get(data)
                 val jsonStr = String(data, Charsets.UTF_8)
                 val cmd = ControlCommand.fromJson(jsonStr)
                 if (cmd != null) {
-                    AppLogger.i(tag, "Received DataChannel command from $peerId: $jsonStr")
+                    AppLogger.i(tag, "Received DataChannel command from $peerId: ${jsonStr.take(200)}")
                     if (cmd is ControlCommand.FpsReport) {
                         _remoteStreamFps.value = cmd.fps
                     }
@@ -649,8 +670,8 @@ class WebRtcManager(private val context: Context) {
     }
 
     fun sendDataChannelCommand(peerId: String, cmd: ControlCommand): Boolean {
-        val dc = dataChannels[peerId] ?: return false
-        if (dc.state() != DataChannel.State.OPEN) return false
+        val list = dataChannels[peerId] ?: return false
+        val dc = list.lastOrNull { it.state() == DataChannel.State.OPEN } ?: return false
         val bytes = cmd.toJson().toByteArray(Charsets.UTF_8)
         val buffer = DataChannel.Buffer(ByteBuffer.wrap(bytes), false)
         return dc.send(buffer)
@@ -783,6 +804,9 @@ class WebRtcManager(private val context: Context) {
 
     fun addRemoteIceCandidate(peerId: String, candidate: IceCandidate) {
         val seen = addedRemoteIceCandidates.getOrPut(peerId) { java.util.concurrent.ConcurrentHashMap.newKeySet() }
+        if (seen.size >= ProtocolV2.MAX_ICE_CANDIDATES_PER_PEER) {
+            return
+        }
         val candidateKey = "${candidate.sdpMid}:${candidate.sdpMLineIndex}:${candidate.sdp}"
         if (!seen.add(candidateKey)) {
             // Duplicate candidate ignored
@@ -802,6 +826,9 @@ class WebRtcManager(private val context: Context) {
             }
         } else {
             val list = pendingRemoteIceCandidates.getOrPut(peerId) { java.util.concurrent.CopyOnWriteArrayList() }
+            if (list.size >= ProtocolV2.MAX_ICE_CANDIDATES_PER_PEER) {
+                return
+            }
             list.add(candidate)
             AppLogger.i(tag, "Buffered remote ICE candidate for $peerId: type=$typeMatch, mid=${candidate.sdpMid} (pending count=${list.size}, pc=${if (pc != null) "exists(waiting remoteDesc)" else "null"})")
             if (remoteDescriptionSetPeers.contains(peerId)) {
@@ -863,7 +890,12 @@ class WebRtcManager(private val context: Context) {
         if (activePttPeers.remove(peerId)) {
             _isPttReceiving.value = activePttPeers.isNotEmpty()
         }
-        dataChannels.remove(peerId)?.dispose()
+        dataChannels.remove(peerId)?.forEach { dc ->
+            runCatching {
+                dc.unregisterObserver()
+                dc.dispose()
+            }
+        }
         peerConnections.remove(peerId)?.dispose()
         if (localVideoTrack == null || peerConnections.isEmpty()) {
             remoteVideoTrack?.removeSink(remoteVideoSink)
@@ -885,7 +917,14 @@ class WebRtcManager(private val context: Context) {
         stopViewerAudioCapture()
         pendingRemoteIceCandidates.clear()
         addedRemoteIceCandidates.clear()
-        dataChannels.values.forEach { it.dispose() }
+        dataChannels.values.forEach { list ->
+            list.forEach { dc ->
+                runCatching {
+                    dc.unregisterObserver()
+                    dc.dispose()
+                }
+            }
+        }
         dataChannels.clear()
         peerConnections.values.forEach { it.dispose() }
         peerConnections.clear()

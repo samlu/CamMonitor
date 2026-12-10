@@ -47,7 +47,7 @@ class CamMonitorApp : Application() {
 
         timeProvider = DefaultTimeProvider()
         securityRepository = DefaultSecurityRepository(this, timeProvider)
-        signalingClient = MqttSignalingClient(securityRepository, this)
+        signalingClient = MqttSignalingClient(securityRepository, this, timeProvider)
         webRtcManager = WebRtcManager(this)
         torchManager = TorchManager(this)
 

@@ -47,6 +47,7 @@ import com.a0soft.gphone.camonitor.CamMonitorApp
 import com.a0soft.gphone.camonitor.data.security.SecurityRepository
 import com.a0soft.gphone.camonitor.service.CameraMonitorService
 import com.a0soft.gphone.camonitor.service.CameraStreamingState
+import com.a0soft.gphone.camonitor.ui.home.sanitizeDeviceName
 import com.a0soft.gphone.camonitor.ui.theme.StatusLive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -638,20 +639,20 @@ fun CameraModeScreen(
             text = {
                 OutlinedTextField(
                     value = tempName,
-                    onValueChange = { if (it.length <= 32) tempName = it },
+                    onValueChange = { if (it.codePoints().count() <= 32) tempName = it },
                     label = { Text(stringResource(R.string.dialog_camera_name_label)) },
                     singleLine = true,
-                    supportingText = { Text("${tempName.length}/32") }
+                    supportingText = { Text("${tempName.codePoints().count()}/32") }
                 )
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val trimmed = tempName.trim()
-                        if (trimmed.isNotEmpty()) {
-                            securityRepo.setDeviceName(trimmed)
-                            cameraName = trimmed
-                            service?.broadcastRename(trimmed)
+                        val sanitized = sanitizeDeviceName(tempName)
+                        if (sanitized.isNotEmpty()) {
+                            securityRepo.setDeviceName(sanitized)
+                            cameraName = sanitized
+                            service?.broadcastRename(sanitized)
                         }
                         showRenameDialog = false
                     }

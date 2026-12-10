@@ -49,6 +49,7 @@ import com.a0soft.gphone.camonitor.ui.pairing.CameraPairingScreen
 import com.a0soft.gphone.camonitor.ui.pairing.ViewerPairingScreen
 import com.a0soft.gphone.camonitor.ui.theme.CamMonitorTheme
 import com.a0soft.gphone.camonitor.ui.viewer.ViewerModeScreen
+import kotlinx.coroutines.launch
 
 enum class AppScreen {
     HOME,
@@ -152,7 +153,8 @@ class MainActivity : ComponentActivity() {
             appWentToBackground = false
             val hadPending = pendingPermissionAction
             if (hadPending != null || showPermissionRationaleDialog) {
-                val needed = getCameraPermissions().filter {
+                val checkList = if (deniedPermissions.isNotEmpty()) deniedPermissions else getCameraPermissions()
+                val needed = checkList.filter {
                     ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
                 }
                 deniedPermissions = needed
@@ -178,16 +180,53 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    fun getCameraPermissions(): List<String> {
-        val permissions = mutableListOf(
-            Manifest.permission.CAMERA,
-            Manifest.permission.RECORD_AUDIO
-        )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+    companion object {
+        const val API_LEVEL_LOCAL_NETWORK_PROTECTION = 37
+        const val PERMISSION_ACCESS_LOCAL_NETWORK = Manifest.permission.ACCESS_LOCAL_NETWORK
+
+        /**
+         * Permissions required for Camera Mode, Camera Pairing, and startup checks.
+         * On Android 17 (API 37+), ACCESS_LOCAL_NETWORK is required for same-LAN WebRTC ICE.
+         */
+        fun requiredCameraPermissions(sdkInt: Int): List<String> {
+            val permissions = mutableListOf(
+                Manifest.permission.CAMERA,
+                Manifest.permission.RECORD_AUDIO
+            )
+            if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+                permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            if (sdkInt >= API_LEVEL_LOCAL_NETWORK_PROTECTION) {
+                permissions.add(PERMISSION_ACCESS_LOCAL_NETWORK)
+            }
+            return permissions
         }
-        return permissions
+
+        /**
+         * Runtime permissions required by Viewer Mode for direct same-LAN WebRTC P2P streaming.
+         */
+        fun requiredViewerPermissions(sdkInt: Int): List<String> =
+            if (sdkInt >= API_LEVEL_LOCAL_NETWORK_PROTECTION) {
+                listOf(PERMISSION_ACCESS_LOCAL_NETWORK)
+            } else {
+                emptyList()
+            }
+
+        /**
+         * Permissions requested when a Viewer scans a Camera QR code (and transitions into Viewer Mode).
+         */
+        fun requiredViewerPairingPermissions(sdkInt: Int): List<String> =
+            listOf(Manifest.permission.CAMERA) + requiredViewerPermissions(sdkInt)
     }
+
+    fun getCameraPermissions(): List<String> = requiredCameraPermissions(Build.VERSION.SDK_INT)
+
+    fun getViewerPermissions(): List<String> = requiredViewerPermissions(Build.VERSION.SDK_INT)
+
+    private fun getViewerPairingPermissions(): List<String> =
+        requiredViewerPairingPermissions(Build.VERSION.SDK_INT).filter { perm ->
+            perm != PERMISSION_ACCESS_LOCAL_NETWORK || !isPermanentlyDenied(perm)
+        }
 
     fun isPermanentlyDenied(permission: String): Boolean {
         val prefs = getSharedPreferences("cammonitor_ui_prefs", MODE_PRIVATE)
@@ -258,7 +297,14 @@ class MainActivity : ComponentActivity() {
                 preferencesDataSource = remember { AndroidHomePreferences(applicationContext) },
                 telemetryDataSource = remember { AndroidTelemetryDataSource(applicationContext) },
                 updateRepository = remember { AndroidUpdateRepository(applicationContext) },
-                peerCloser = { deviceId -> CamMonitorApp.instance.webRtcManager.closePeer(deviceId) }
+                peerCloser = { deviceId ->
+                    CamMonitorApp.instance.webRtcManager.closePeer(deviceId)
+                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                        try {
+                            CamMonitorApp.instance.signalingClient.refreshSubscriptions()
+                        } catch (_: Exception) {}
+                    }
+                }
             )
         )
 
@@ -309,11 +355,22 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onStartViewerMode = { deviceId ->
-                        selectedCameraDeviceId = deviceId
-                        navigateTo(AppScreen.VIEWER_MODE)
+                        val viewerPerms = getViewerPermissions().filter {
+                            ContextCompat.checkSelfPermission(this@MainActivity, it) != PackageManager.PERMISSION_GRANTED &&
+                                !isPermanentlyDenied(it)
+                        }
+                        if (viewerPerms.isNotEmpty()) {
+                            checkAndRequestPermissions(viewerPerms) {
+                                selectedCameraDeviceId = deviceId
+                                navigateTo(AppScreen.VIEWER_MODE)
+                            }
+                        } else {
+                            selectedCameraDeviceId = deviceId
+                            navigateTo(AppScreen.VIEWER_MODE)
+                        }
                     },
                     onPairNewCamera = {
-                        checkAndRequestPermissions(listOf(Manifest.permission.CAMERA)) {
+                        checkAndRequestPermissions(getViewerPairingPermissions()) {
                             navigateTo(AppScreen.VIEWER_PAIRING)
                         }
                     },
@@ -364,7 +421,7 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onPairNewCamera = {
-                        checkAndRequestPermissions(listOf(Manifest.permission.CAMERA)) {
+                        checkAndRequestPermissions(getViewerPairingPermissions()) {
                             navigateTo(AppScreen.VIEWER_PAIRING)
                         }
                     },
@@ -404,6 +461,11 @@ class MainActivity : ComponentActivity() {
                             deniedPermissions.contains(Manifest.permission.POST_NOTIFICATIONS)
                         ) {
                             Text(stringResource(R.string.permission_notification_reason))
+                        }
+                        if (Build.VERSION.SDK_INT >= API_LEVEL_LOCAL_NETWORK_PROTECTION &&
+                            deniedPermissions.contains(PERMISSION_ACCESS_LOCAL_NETWORK)
+                        ) {
+                            Text(stringResource(R.string.permission_local_network_reason))
                         }
                     }
                 },

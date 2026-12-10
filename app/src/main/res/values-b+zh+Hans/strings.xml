@@ -117,7 +117,8 @@
     <string name="cd_audio_playback_off">音频播放关闭</string>
     <string name="viewer_reconnect_prompt">镜头连接中断。正在自动重连，或轻触立即重试。</string>
     <string name="viewer_reconnect_now">立即重新连接</string>
-    <string name="viewer_symmetric_nat_desc">P2P 直连因运营商对称型 NAT 失败。请将设备连接至 Wi-Fi 或相同的局域网。</string>
+    <string name="viewer_symmetric_nat_desc">P2P 直连因运营商对称型 NAT 或局域网访问限制而失败。请将设备连接至 Wi-Fi，若为 Android 17 及以上版本请确认双方设备均已允许“附近设备”权限。</string>
+    <string name="viewer_local_network_denied_desc">此设备尚未允许“附近设备”权限。Android 17 及以上版本需要允许“附近设备”（访问局域网）才能在同一 Wi-Fi 下进行 P2P 视频串流。请打开应用设置允许后再重试。</string>
     <string name="viewer_connecting_to_title">正在连接至 %1$s</string>
     <string name="viewer_usually_connects_in">通常在 ~%1$s 秒内完成连接</string>
     <string name="viewer_step_network_active">正在连接至网络…</string>
@@ -156,6 +157,8 @@
     <string name="viewer_pairing_title">扫描镜头二维码</string>
     <string name="viewer_pairing_align_qr">将二维码对准框线以进行配对</string>
     <string name="viewer_pairing_invalid_qr">无效的 CamMonitor 二维码格式</string>
+    <string name="viewer_pairing_version_mismatch">版本不兼容。请将两台设备都更新至 CamMonitor 2.0 及以上版本。</string>
+    <string name="viewer_pairing_pubkey_mismatch">安全警告：此镜头 ID 已绑定其他密钥，请先取消配对后再试。</string>
     <string name="viewer_pairing_connecting_broker">已识别有效二维码，正在连接信令服务器…</string>
     <string name="viewer_pairing_broker_failed">信令服务器连接失败，正在重试…</string>
     <string name="viewer_pairing_authenticating">正在与 %1$s 进行验证…</string>
@@ -227,6 +230,7 @@
     <string name="permission_camera_reason">相机：用于视频串流与扫描配对二维码。</string>
     <string name="permission_audio_reason">麦克风：用于双向语音对讲功能。</string>
     <string name="permission_notification_reason">通知：用于在后台持续稳定运行监控服务。</string>
+    <string name="permission_local_network_reason">附近设备：Android 17 及以上版本需要此权限，才能让同一 Wi-Fi 下的配对设备进行 P2P 直连视频串流。</string>
     <string name="permission_open_settings">打开应用设置</string>
     <string name="permission_grant">授权</string>
 

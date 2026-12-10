@@ -1,12 +1,41 @@
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+export const PROTOCOL_VERSION = 2;
+export const GCM_IV_BYTES = 12;
+export const GCM_TAG_BYTES = 16;
+export const OTP_MIN_LENGTH = 32;
+export const PK_HASH_BYTES = 16;
+export const DAY_BUCKET_MS = 86_400_000;
+
+export const NONCE_HEX_REGEX = /^[0-9a-f]{32}$/;
+export const PK_HASH_REGEX = /^[A-Za-z0-9_-]{22}$/;
+export const SESSION_ID_REGEX = /^[0-9a-f]{16,64}$/;
+export const DEVICE_ID_REGEX = /^[A-Za-z0-9._-]{1,64}$/;
+
+export const OTP_SALT = encoder.encode("CamMonitor-v2-OTP-Salt");
+export const OTP_REQ_INFO = encoder.encode("CamMonitor-v2-OTP-Req");
+export const OTP_CONFIRM_INFO = encoder.encode("CamMonitor-v2-OTP-Confirm");
+export const OTP_TOPIC_INFO = encoder.encode("CamMonitor-v2-Pair-Topic");
+
+export const ECDH_SALT = encoder.encode("CamMonitor-v2-ECDH-Salt");
+export const ECDH_TOPIC_INFO = encoder.encode("CamMonitor-v2-Topic-Key");
+export const ECDH_E2EE_INFO_PREFIX = "CamMonitor-v2-E2EE|";
+
 function subtle() {
   const s = globalThis.crypto?.subtle;
   if (!s) {
     throw new Error("WebCrypto SubtleCrypto is unavailable (HTTPS or localhost required)");
   }
   return s;
+}
+
+export function utf8Encode(str) {
+  return encoder.encode(String(str));
+}
+
+export function utf8Decode(bytes) {
+  return decoder.decode(bytes);
 }
 
 export function base64Encode(bytes) {
@@ -57,6 +86,14 @@ export function randomHex(byteLen = 16) {
   return hex;
 }
 
+export function generateOpaqueClientId() {
+  return `c-${randomHex(8)}`;
+}
+
+export function generateSessionId() {
+  return randomHex(8);
+}
+
 export function randomUuid() {
   if (typeof globalThis.crypto?.randomUUID === "function") {
     return globalThis.crypto.randomUUID();
@@ -68,9 +105,27 @@ export function randomUuid() {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
+export function constantTimeEquals(a, b) {
+  const aBytes = encoder.encode(String(a));
+  const bBytes = encoder.encode(String(b));
+  if (aBytes.length !== bBytes.length) return false;
+  let diff = 0;
+  for (let i = 0; i < aBytes.length; i++) {
+    diff |= aBytes[i] ^ bBytes[i];
+  }
+  return diff === 0;
+}
+
+export async function computePublicKeyHash(publicKeyBase64) {
+  const spkiBytes = base64Decode(publicKeyBase64);
+  const digest = new Uint8Array(await subtle().digest("SHA-256", spkiBytes));
+  return base64UrlEncode(digest.subarray(0, PK_HASH_BYTES));
+}
+
 /**
  * Generates an EC NIST P-256 identity keypair once, imports non-extractable ECDSA (sign)
- * and ECDH (deriveBits) handles, and discards the raw PKCS#8 export unless caller requests it.
+ * and ECDH (deriveBits) handles, and zeroes out the raw PKCS#8 export immediately.
+ * `keepPkcs8` is reserved strictly for automated interop test harnesses and never persisted.
  */
 export async function generateIdentityKeyPair({ keepPkcs8 = false } = {}) {
   const kp = await subtle().generateKey(
@@ -114,111 +169,234 @@ export async function importPrivateKeysFromPkcs8(pkcs8Input) {
   return { ecdsaPrivateKey, ecdhPrivateKey };
 }
 
+const MAX_PUBKEY_CACHE_SIZE = 32;
+const publicKeyCache = new Map();
+
 export async function importPublicKeySpki(base64Str, algorithm) {
+  const cacheKey = `${algorithm}|${base64Str}`;
+  const cached = publicKeyCache.get(cacheKey);
+  if (cached) return cached;
+
   const spkiBytes = base64Decode(base64Str);
+  let key;
   if (algorithm === "ECDSA") {
-    return subtle().importKey(
+    key = await subtle().importKey(
       "spki",
       spkiBytes,
       { name: "ECDSA", namedCurve: "P-256" },
       true,
       ["verify"]
     );
-  }
-  if (algorithm === "ECDH") {
-    return subtle().importKey(
+  } else if (algorithm === "ECDH") {
+    key = await subtle().importKey(
       "spki",
       spkiBytes,
       { name: "ECDH", namedCurve: "P-256" },
       true,
       []
     );
+  } else {
+    throw new Error(`Unsupported algorithm: ${algorithm}`);
   }
-  throw new Error(`Unsupported algorithm: ${algorithm}`);
+  if (publicKeyCache.size >= MAX_PUBKEY_CACHE_SIZE) {
+    publicKeyCache.clear();
+  }
+  publicKeyCache.set(cacheKey, key);
+  return key;
 }
 
 /**
- * Bit-for-bit equivalent of CryptoUtils.hkdfSha256(secret, ByteArray(0), info, length):
- * When salt is empty, CryptoUtils uses `secret` directly as the HMAC-SHA256 PRK (HKDF-Expand only).
- * Do NOT use WebCrypto's built-in "HKDF" algorithm, which always runs HKDF-Extract even on empty salt.
+ * Standard RFC 5869 HKDF-SHA256 (Extract + Expand) backed by native WebCrypto HKDF.
+ * When `saltInput` is empty, uses 32 zero bytes per RFC 5869 §2.2.
  */
-export async function hkdfExpandOnlySha256(secretBytes, infoStrOrBytes, length = 32) {
-  const prkBytes = secretBytes instanceof Uint8Array ? secretBytes : new Uint8Array(secretBytes);
-  const infoBytes =
-    typeof infoStrOrBytes === "string"
-      ? encoder.encode(infoStrOrBytes)
-      : new Uint8Array(infoStrOrBytes);
+export async function hkdfSha256(secretBytes, saltInput, infoInput, length = 32) {
+  const ikm = secretBytes instanceof Uint8Array ? secretBytes : new Uint8Array(secretBytes);
+  const rawSalt =
+    saltInput == null
+      ? new Uint8Array(0)
+      : typeof saltInput === "string"
+        ? encoder.encode(saltInput)
+        : new Uint8Array(saltInput);
+  const actualSalt = rawSalt.length > 0 ? rawSalt : new Uint8Array(32);
+  const info =
+    typeof infoInput === "string" ? encoder.encode(infoInput) : new Uint8Array(infoInput);
 
+  const baseKey = await subtle().importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
+  const bits = await subtle().deriveBits(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: actualSalt,
+      info
+    },
+    baseKey,
+    length * 8
+  );
+  return new Uint8Array(bits);
+}
+
+export async function hmacSha256(keyBytes, dataInput) {
+  const keyRaw = keyBytes instanceof Uint8Array ? keyBytes : new Uint8Array(keyBytes);
+  const data = typeof dataInput === "string" ? encoder.encode(dataInput) : new Uint8Array(dataInput);
   const hmacKey = await subtle().importKey(
     "raw",
-    prkBytes,
+    keyRaw,
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"]
   );
-
-  const okm = new Uint8Array(length);
-  let offset = 0;
-  let prev = new Uint8Array(0);
-  let counter = 1;
-
-  while (offset < length) {
-    const input = new Uint8Array(prev.length + infoBytes.length + 1);
-    input.set(prev, 0);
-    input.set(infoBytes, prev.length);
-    input[prev.length + infoBytes.length] = counter & 0xff;
-    const block = new Uint8Array(await subtle().sign("HMAC", hmacKey, input));
-    const take = Math.min(block.length, length - offset);
-    okm.set(block.subarray(0, take), offset);
-    offset += take;
-    prev = block;
-    counter += 1;
-  }
-  return okm;
+  return new Uint8Array(await subtle().sign("HMAC", hmacKey, data));
 }
 
-export async function deriveOtpKey(otpString) {
-  return hkdfExpandOnlySha256(encoder.encode(otpString), "CamMonitor-OTP", 32);
+// --------------------------------------------------------- Protocol v2 Key Helpers
+
+export async function deriveOtpReqKey(otpString) {
+  return hkdfSha256(encoder.encode(otpString), OTP_SALT, OTP_REQ_INFO, 32);
 }
 
-const ecdhCache = new WeakMap();
+export async function deriveOtpConfirmKey(otpString) {
+  return hkdfSha256(encoder.encode(otpString), OTP_SALT, OTP_CONFIRM_INFO, 32);
+}
 
-export async function deriveEcdhKey(ecdhPrivateKey, remotePublicKeyBase64) {
-  let perPriv = ecdhCache.get(ecdhPrivateKey);
+export async function derivePairTopicKey(otpString) {
+  return hkdfSha256(encoder.encode(otpString), OTP_SALT, OTP_TOPIC_INFO, 32);
+}
+
+const ecdhSecretCache = new WeakMap();
+const ecdhDerivedKeyCache = new WeakMap();
+
+async function deriveEcdhSharedBits(ecdhPrivateKey, remotePublicKeyBase64) {
+  let perPriv = ecdhSecretCache.get(ecdhPrivateKey);
   if (!perPriv) {
     perPriv = new Map();
-    ecdhCache.set(ecdhPrivateKey, perPriv);
+    ecdhSecretCache.set(ecdhPrivateKey, perPriv);
   }
   const cached = perPriv.get(remotePublicKeyBase64);
-  if (cached) {
-    return cached.slice();
-  }
+  if (cached) return cached;
 
   const remotePub = await importPublicKeySpki(remotePublicKeyBase64, "ECDH");
-  const sharedBits = await subtle().deriveBits(
-    { name: "ECDH", public: remotePub },
-    ecdhPrivateKey,
-    256
+  const sharedBits = new Uint8Array(
+    await subtle().deriveBits({ name: "ECDH", public: remotePub }, ecdhPrivateKey, 256)
   );
-  const derived = await hkdfExpandOnlySha256(new Uint8Array(sharedBits), "CamMonitor-E2EE", 32);
   if (perPriv.size >= 64) {
     perPriv.clear();
   }
-  perPriv.set(remotePublicKeyBase64, derived);
-  return derived.slice();
+  perPriv.set(remotePublicKeyBase64, sharedBits);
+  return sharedBits;
 }
 
-export async function encryptAesGcm(plaintextInput, keyBytes) {
+function getDerivedKeyMap(ecdhPrivateKey) {
+  let perPriv = ecdhDerivedKeyCache.get(ecdhPrivateKey);
+  if (!perPriv) {
+    perPriv = new Map();
+    ecdhDerivedKeyCache.set(ecdhPrivateKey, perPriv);
+  }
+  return perPriv;
+}
+
+export async function deriveEcdhEncKey(ecdhPrivateKey, remotePublicKeyBase64, senderId, recipientId) {
+  const perPriv = getDerivedKeyMap(ecdhPrivateKey);
+  const cacheKey = `enc|${remotePublicKeyBase64}|${senderId}|${recipientId}`;
+  const cached = perPriv.get(cacheKey);
+  if (cached) return new Uint8Array(cached);
+
+  const sharedBits = await deriveEcdhSharedBits(ecdhPrivateKey, remotePublicKeyBase64);
+  const info = `${ECDH_E2EE_INFO_PREFIX}${senderId}|${recipientId}`;
+  const derived = await hkdfSha256(sharedBits, ECDH_SALT, info, 32);
+  if (perPriv.size >= 128) {
+    perPriv.clear();
+  }
+  perPriv.set(cacheKey, new Uint8Array(derived));
+  return derived;
+}
+
+export async function derivePairMailboxKey(ecdhPrivateKey, remotePublicKeyBase64) {
+  const perPriv = getDerivedKeyMap(ecdhPrivateKey);
+  const cacheKey = `mb|${remotePublicKeyBase64}`;
+  const cached = perPriv.get(cacheKey);
+  if (cached) return new Uint8Array(cached);
+
+  const sharedBits = await deriveEcdhSharedBits(ecdhPrivateKey, remotePublicKeyBase64);
+  const derived = await hkdfSha256(sharedBits, ECDH_SALT, ECDH_TOPIC_INFO, 32);
+  if (perPriv.size >= 128) {
+    perPriv.clear();
+  }
+  perPriv.set(cacheKey, new Uint8Array(derived));
+  return derived;
+}
+
+export function evictPeerKey(remotePublicKeyBase64, ecdhPrivateKey = null) {
+  publicKeyCache.delete(`ECDSA|${remotePublicKeyBase64}`);
+  publicKeyCache.delete(`ECDH|${remotePublicKeyBase64}`);
+  if (ecdhPrivateKey) {
+    ecdhSecretCache.get(ecdhPrivateKey)?.delete(remotePublicKeyBase64);
+    const derivedMap = ecdhDerivedKeyCache.get(ecdhPrivateKey);
+    if (derivedMap) {
+      for (const k of derivedMap.keys()) {
+        if (k.startsWith(`enc|${remotePublicKeyBase64}|`) || k === `mb|${remotePublicKeyBase64}`) {
+          derivedMap.delete(k);
+        }
+      }
+    }
+  }
+}
+
+// --------------------------------------------------------- Opaque Topics
+
+export function dayBucketFor(epochMs) {
+  return Math.floor(Number(epochMs) / DAY_BUCKET_MS);
+}
+
+export function formatOpaqueTopic(macBytes) {
+  const u8 = macBytes instanceof Uint8Array ? macBytes : new Uint8Array(macBytes);
+  if (u8.length < 16) throw new Error("MAC output must be at least 16 bytes");
+  let hex = "";
+  for (let i = 0; i < 16; i++) {
+    hex += u8[i].toString(16).padStart(2, "0");
+  }
+  return `${hex.slice(0, 2)}/${hex.slice(2, 32)}`;
+}
+
+export async function derivePairPaRxTopic(pairTopicKey, paDeviceId) {
+  const mac = await hmacSha256(pairTopicKey, `pa-rx|${paDeviceId}`);
+  return formatOpaqueTopic(mac);
+}
+
+export async function derivePairPbRxTopic(pairTopicKey, paDeviceId, pbDeviceId) {
+  const mac = await hmacSha256(pairTopicKey, `pb-rx|${paDeviceId}|${pbDeviceId}`);
+  return formatOpaqueTopic(mac);
+}
+
+export async function derivePairedRxTopic(mailboxKey, recipientId, dayBucket) {
+  const mac = await hmacSha256(mailboxKey, `rx|${recipientId}|${dayBucket}`);
+  return formatOpaqueTopic(mac);
+}
+
+export async function derivePairedRxTopicsWindow(mailboxKey, recipientId, nowMs) {
+  const current = dayBucketFor(nowMs);
+  return Promise.all([
+    derivePairedRxTopic(mailboxKey, recipientId, current - 1),
+    derivePairedRxTopic(mailboxKey, recipientId, current),
+    derivePairedRxTopic(mailboxKey, recipientId, current + 1)
+  ]);
+}
+
+// --------------------------------------------------------- AES-256-GCM with AAD
+
+export async function encryptAesGcm(plaintextInput, keyBytes, aadInput = null) {
   const plaintext =
     typeof plaintextInput === "string"
       ? encoder.encode(plaintextInput)
       : new Uint8Array(plaintextInput);
-  const iv = randomBytes(12);
+  const iv = randomBytes(GCM_IV_BYTES);
   const aesKey = await subtle().importKey("raw", keyBytes, { name: "AES-GCM" }, false, ["encrypt"]);
-  const cipherWithTag = new Uint8Array(
-    await subtle().encrypt({ name: "AES-GCM", iv, tagLength: 128 }, aesKey, plaintext)
-  );
-  const splitIdx = cipherWithTag.length - 16;
+  const alg = { name: "AES-GCM", iv, tagLength: 128 };
+  if (aadInput != null) {
+    const aad = typeof aadInput === "string" ? encoder.encode(aadInput) : new Uint8Array(aadInput);
+    if (aad.length > 0) alg.additionalData = aad;
+  }
+  const cipherWithTag = new Uint8Array(await subtle().encrypt(alg, aesKey, plaintext));
+  const splitIdx = cipherWithTag.length - GCM_TAG_BYTES;
   const ciphertext = cipherWithTag.subarray(0, splitIdx);
   const tag = cipherWithTag.subarray(splitIdx);
   return {
@@ -228,11 +406,11 @@ export async function encryptAesGcm(plaintextInput, keyBytes) {
   };
 }
 
-export async function decryptAesGcm(ciphertextB64, ivB64, tagB64, keyBytes) {
+export async function decryptAesGcm(ciphertextB64, ivB64, tagB64, keyBytes, aadInput = null) {
   const ciphertext = base64Decode(ciphertextB64);
   const iv = base64Decode(ivB64);
   const tag = base64Decode(tagB64);
-  if (iv.length !== 12 || tag.length !== 16) {
+  if (iv.length !== GCM_IV_BYTES || tag.length !== GCM_TAG_BYTES) {
     throw new Error("Invalid AES-GCM IV or tag length");
   }
   const combined = new Uint8Array(ciphertext.length + tag.length);
@@ -240,13 +418,16 @@ export async function decryptAesGcm(ciphertextB64, ivB64, tagB64, keyBytes) {
   combined.set(tag, ciphertext.length);
 
   const aesKey = await subtle().importKey("raw", keyBytes, { name: "AES-GCM" }, false, ["decrypt"]);
-  const plainBuf = await subtle().decrypt(
-    { name: "AES-GCM", iv, tagLength: 128 },
-    aesKey,
-    combined
-  );
+  const alg = { name: "AES-GCM", iv, tagLength: 128 };
+  if (aadInput != null) {
+    const aad = typeof aadInput === "string" ? encoder.encode(aadInput) : new Uint8Array(aadInput);
+    if (aad.length > 0) alg.additionalData = aad;
+  }
+  const plainBuf = await subtle().decrypt(alg, aesKey, combined);
   return new Uint8Array(plainBuf);
 }
+
+// --------------------------------------------------------- ECDSA DER <-> P1363
 
 function encodeDerInteger(raw32) {
   let i = 0;
@@ -266,9 +447,6 @@ function encodeDerInteger(raw32) {
   return out;
 }
 
-/**
- * Converts a 64-byte IEEE P1363 ECDSA P-256 signature (r || s) into ASN.1 DER format.
- */
 export function p1363ToDer(p1363Bytes) {
   const sig = p1363Bytes instanceof Uint8Array ? p1363Bytes : new Uint8Array(p1363Bytes);
   if (sig.length !== 64) {
@@ -295,7 +473,6 @@ function readDerInteger(der, offset) {
   if (len === 0 || (len & 0x80) !== 0 || valEnd > der.length) {
     throw new Error("Invalid ASN.1 INTEGER length");
   }
-  // Reject negative integers or non-minimal DER padding
   if ((der[valStart] & 0x80) !== 0) {
     throw new Error("Negative ASN.1 INTEGER");
   }
@@ -315,9 +492,6 @@ function readDerInteger(der, offset) {
   return { value: out, nextOffset: valEnd };
 }
 
-/**
- * Converts an ASN.1 DER ECDSA P-256 signature into 64-byte IEEE P1363 (r || s).
- */
 export function derToP1363(derBytes) {
   const der = derBytes instanceof Uint8Array ? derBytes : new Uint8Array(derBytes);
   if (der.length < 8 || der[0] !== 0x30) {
@@ -347,8 +521,30 @@ export function derToP1363(derBytes) {
   return out;
 }
 
-export function buildSignatureInput(senderId, recipientId, timestamp, nonce, ciphertext) {
-  return `${senderId}${recipientId}${timestamp}${nonce}${ciphertext}`;
+// --------------------------------------------------------- Canonical AAD & Signatures
+
+export function buildE2eeAad(senderId, recipientId, ts, nonce) {
+  return `cm2|e2ee|${senderId}|${recipientId}|${ts}|${nonce}`;
+}
+
+export function buildE2eeSigInput(senderId, recipientId, ts, nonce, iv, ct, tag) {
+  return `cm2|e2ee|${senderId}|${recipientId}|${ts}|${nonce}|${iv}|${ct}|${tag}`;
+}
+
+export function buildPairReqAad(paDeviceId, ts, nonce) {
+  return `cm2|pair-req|${paDeviceId}|${ts}|${nonce}`;
+}
+
+export function buildPairReqSigInput(pbDeviceId, paDeviceId, ts, nonce, iv, ct, tag) {
+  return `cm2|pair-req|${pbDeviceId}|${paDeviceId}|${ts}|${nonce}|${iv}|${ct}|${tag}`;
+}
+
+export function buildPairConfirmAad(paDeviceId, pbDeviceId, ts, nonce) {
+  return `cm2|pair-confirm|${paDeviceId}|${pbDeviceId}|${ts}|${nonce}`;
+}
+
+export function buildPairConfirmSigInput(paDeviceId, pbDeviceId, ts, nonce, iv, ct, tag) {
+  return `cm2|pair-confirm|${paDeviceId}|${pbDeviceId}|${ts}|${nonce}|${iv}|${ct}|${tag}`;
 }
 
 export async function signPayload(payloadStr, ecdsaPrivateKey) {
@@ -376,42 +572,74 @@ export async function verifyPayload(payloadStr, signatureB64, publicKeyBase64) {
   }
 }
 
-export async function createEnvelope({
+export async function createE2eeEnvelope({
   senderId,
   recipientId,
   plaintextJson,
-  keyBytes,
+  encKey,
   ecdsaPrivateKey,
   timestamp = Date.now()
 }) {
   const nonce = randomHex(16);
-  const { ciphertext, iv, tag } = await encryptAesGcm(plaintextJson, keyBytes);
-  const sigInput = buildSignatureInput(senderId, recipientId, timestamp, nonce, ciphertext);
-  const signature = await signPayload(sigInput, ecdsaPrivateKey);
+  const aad = buildE2eeAad(senderId, recipientId, timestamp, nonce);
+  const { ciphertext, iv, tag } = await encryptAesGcm(plaintextJson, encKey, aad);
+  const sigInput = buildE2eeSigInput(senderId, recipientId, timestamp, nonce, iv, ciphertext, tag);
+  const sig = await signPayload(sigInput, ecdsaPrivateKey);
   return {
-    senderId,
-    recipientId,
-    timestamp,
-    nonce,
-    ciphertext,
+    v: PROTOCOL_VERSION,
+    ts: timestamp,
+    n: nonce,
     iv,
+    ct: ciphertext,
     tag,
-    signature
+    sig
   };
 }
 
-export async function verifyEnvelopeSignature(envelope, publicKeyBase64) {
-  if (!envelope || !publicKeyBase64) return false;
-  const sigInput = buildSignatureInput(
-    envelope.senderId,
-    envelope.recipientId,
-    envelope.timestamp,
-    envelope.nonce,
-    envelope.ciphertext
-  );
-  return verifyPayload(sigInput, envelope.signature, publicKeyBase64);
+export async function createPairRequestEnvelope({
+  pbDeviceId,
+  paDeviceId,
+  plaintextJson,
+  otpReqKey,
+  ecdsaPrivateKey,
+  timestamp = Date.now()
+}) {
+  const nonce = randomHex(16);
+  const aad = buildPairReqAad(paDeviceId, timestamp, nonce);
+  const { ciphertext, iv, tag } = await encryptAesGcm(plaintextJson, otpReqKey, aad);
+  const sigInput = buildPairReqSigInput(pbDeviceId, paDeviceId, timestamp, nonce, iv, ciphertext, tag);
+  const sig = await signPayload(sigInput, ecdsaPrivateKey);
+  return {
+    v: PROTOCOL_VERSION,
+    ts: timestamp,
+    n: nonce,
+    iv,
+    ct: ciphertext,
+    tag,
+    sig
+  };
 }
 
-export function utf8Decode(bytes) {
-  return decoder.decode(bytes);
+export async function createPairConfirmEnvelope({
+  paDeviceId,
+  pbDeviceId,
+  plaintextJson,
+  otpConfirmKey,
+  ecdsaPrivateKey,
+  timestamp = Date.now()
+}) {
+  const nonce = randomHex(16);
+  const aad = buildPairConfirmAad(paDeviceId, pbDeviceId, timestamp, nonce);
+  const { ciphertext, iv, tag } = await encryptAesGcm(plaintextJson, otpConfirmKey, aad);
+  const sigInput = buildPairConfirmSigInput(paDeviceId, pbDeviceId, timestamp, nonce, iv, ciphertext, tag);
+  const sig = await signPayload(sigInput, ecdsaPrivateKey);
+  return {
+    v: PROTOCOL_VERSION,
+    ts: timestamp,
+    n: nonce,
+    iv,
+    ct: ciphertext,
+    tag,
+    sig
+  };
 }

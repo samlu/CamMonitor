@@ -136,7 +136,7 @@ class HomeViewModel(
                 withContext(ioDispatcher) {
                     try {
                         // 1. Whitelist record revoked FIRST so no incoming signaling is accepted
-                        runCatching { securityRepo.removePairedDevice(deviceId) }
+                        runCatching { securityRepo.removePairedDevice(deviceId, PairedDevice.ROLE_CAMERA) }
                             .onFailure { e ->
                                 if (e is CancellationException) throw e
                                 AppLogger.w("HomeViewModel", "Failed to revoke paired device: ${e.message}")

@@ -1,6 +1,7 @@
 import { APP_CONFIG } from "./config.js";
-import { deriveEcdhKey } from "./crypto.js";
+import { generateSessionId, utf8Encode } from "./crypto.js";
 import { logger } from "./logger.js";
+import { getAlternateBrokerUrl } from "./signaling.js";
 import { computeTypicalConnectMs } from "./storage.js";
 import { sanitizeDeviceName } from "./ui.js";
 
@@ -16,6 +17,10 @@ export const AUTO_RETRY_AFTER_TIMEOUT_MS = 10_000;
 export const DISCONNECT_RECONNECT_DELAY_MS = 3000;
 export const BATTERY_QUERY_INTERVAL_MS = 15_000;
 export const PTT_IDLE_RELEASE_MS = 15_000;
+
+export const MAX_ICE_CANDIDATES = 200;
+export const MAX_DATACHANNEL_BYTES = 4_096;
+const VALID_NIGHT_MODES = new Set(["AUTO", "NIGHT", "NORMAL"]);
 
 export const ICE_SERVERS = APP_CONFIG.webrtc.iceServers;
 
@@ -90,6 +95,9 @@ export const ControlCommand = {
 };
 
 export function parseControlCommand(jsonStr) {
+  if (typeof jsonStr === "string" && utf8Encode(jsonStr).byteLength > MAX_DATACHANNEL_BYTES) {
+    return null;
+  }
   try {
     const obj = typeof jsonStr === "string" ? JSON.parse(jsonStr) : jsonStr;
     if (!obj || typeof obj.cmd !== "string") return null;
@@ -105,22 +113,26 @@ export function parseControlCommand(jsonStr) {
       case "PTT_STOP":
         return { cmd: "PTT_STOP" };
       case "RENAME":
-        if (typeof obj.name !== "string") return null;
+        if (typeof obj.name !== "string" || obj.name.length > 256) return null;
         return { cmd: "RENAME", name: obj.name };
       case "BATTERY":
-        if (typeof obj.pct !== "number" || !Number.isFinite(obj.pct)) return null;
-        return { cmd: "BATTERY", pct: obj.pct, charging: Boolean(obj.charging) };
+        if (typeof obj.pct !== "number" || !Number.isFinite(obj.pct) || obj.pct < 0 || obj.pct > 100) {
+          return null;
+        }
+        return { cmd: "BATTERY", pct: Math.round(obj.pct), charging: Boolean(obj.charging) };
       case "QUERY_BATTERY":
         return { cmd: "QUERY_BATTERY" };
       case "SET_NIGHT_MODE":
-        if (typeof obj.mode !== "string") return null;
+        if (typeof obj.mode !== "string" || !VALID_NIGHT_MODES.has(obj.mode)) return null;
         return { cmd: "SET_NIGHT_MODE", mode: obj.mode };
       case "NIGHT_MODE_REPORT":
-        if (typeof obj.mode !== "string") return null;
+        if (typeof obj.mode !== "string" || !VALID_NIGHT_MODES.has(obj.mode)) return null;
         return { cmd: "NIGHT_MODE_REPORT", mode: obj.mode, active: Boolean(obj.active) };
       case "FPS_REPORT":
-        if (typeof obj.fps !== "number" || !Number.isFinite(obj.fps)) return null;
-        return { cmd: "FPS_REPORT", fps: obj.fps };
+        if (typeof obj.fps !== "number" || !Number.isFinite(obj.fps) || obj.fps < 0 || obj.fps > 240) {
+          return null;
+        }
+        return { cmd: "FPS_REPORT", fps: Math.round(obj.fps) };
       default:
         return null;
     }
@@ -153,18 +165,11 @@ export function isPrivateLocalIp(ip) {
     return true;
   }
   if (/^172\.(1[6-9]|2\d|3[01])\./.test(lower)) return true;
-  // RFC 6598 Carrier-Grade NAT (100.64.0.0/10) — also treated as non-public by Chrome LNA
   if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(lower)) return true;
   if (lower.startsWith("fe80:") || /^f[cd][0-9a-f]{2}:/.test(lower)) return true;
   return false;
 }
 
-/**
- * Chrome 145+ enforces Local Network Access (LNA) on WebRTC P2P UDP sockets.
- * Sending even one STUN ping to a loopback or RFC1918 IP while `local-network`
- * permission is "prompt"/"denied" triggers net::ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS (-36),
- * which causes Chromium's P2PSocketUdp to close the entire UDP socket and break public srflx too.
- */
 export function shouldFilterRemoteCandidate(candidateSdp, { localNetworkGranted = true } = {}) {
   const ip = extractCandidateIp(candidateSdp);
   if (!ip) return false;
@@ -183,9 +188,7 @@ export async function queryLocalNetworkPermissionState(permissionsApi = globalTh
       if (status && typeof status.state === "string") {
         return status.state;
       }
-    } catch (_) {
-      // Permission name not supported by this browser version
-    }
+    } catch (_) {}
   }
   return "unsupported";
 }
@@ -221,6 +224,8 @@ export function createWebRtcViewerSession({
   const dataChannels = new Set();
   let closed = false;
   let sessionGen = 0;
+  let currentAttemptSid = null;
+  let brokerOverrideUrl = null;
   let localNetworkState = "unsupported";
   let localNetworkGranted = true;
 
@@ -239,7 +244,6 @@ export function createWebRtcViewerSession({
   const pendingRemoteCandidates = [];
   const localCandidates = [];
   let localOfferSdp = null;
-  let sharedKeyBytes = null;
 
   let unsubSignalingMsg = null;
   let unsubSignalingConn = null;
@@ -344,6 +348,9 @@ export function createWebRtcViewerSession({
       handleOpen();
     }
     dc.onmessage = (ev) => {
+      if (typeof ev.data !== "string" || utf8Encode(ev.data).byteLength > MAX_DATACHANNEL_BYTES) {
+        return;
+      }
       const cmd = parseControlCommand(ev.data);
       if (!cmd) return;
       if (cmd.cmd === "RENAME") {
@@ -382,6 +389,9 @@ export function createWebRtcViewerSession({
       );
       return;
     }
+    if (seenRemoteCandidates.size >= MAX_ICE_CANDIDATES) {
+      return;
+    }
     const key = candidateDedupeKey(msg);
     if (seenRemoteCandidates.has(key)) return;
     seenRemoteCandidates.add(key);
@@ -397,7 +407,7 @@ export function createWebRtcViewerSession({
       } catch (err) {
         logger.w("WebRTC", `Failed adding remote ICE candidate: ${err.message}`);
       }
-    } else {
+    } else if (pendingRemoteCandidates.length < MAX_ICE_CANDIDATES) {
       pendingRemoteCandidates.push(cand);
     }
   }
@@ -475,6 +485,8 @@ export function createWebRtcViewerSession({
   async function startAttempt({ forceFreshSignaling = false } = {}) {
     if (closed) return;
     const gen = ++sessionGen;
+    const attemptSid = generateSessionId();
+    currentAttemptSid = attemptSid;
     teardownPeer();
 
     connectStartMs = nowFn();
@@ -484,8 +496,6 @@ export function createWebRtcViewerSession({
     const refreshedCam = (await storage.getCamera(camera.deviceId)) || camera;
     updateProgress(createInitialProgress(computeTypicalConnectMs(refreshedCam.connectDurationsMs)));
 
-    const identity = await storage.getOrCreateIdentity();
-    sharedKeyBytes = await deriveEcdhKey(identity.ecdhPrivateKey, camera.publicKeyBase64);
     localNetworkState = await queryLocalNetworkPermissionState(permissionsApi);
     localNetworkGranted = localNetworkState === "granted" || localNetworkState === "unsupported";
     if (!localNetworkGranted) {
@@ -495,15 +505,16 @@ export function createWebRtcViewerSession({
       );
     }
 
+    const brokerHint = brokerOverrideUrl || refreshedCam.broker || camera.broker || null;
     let mqttConnected =
-      forceFreshSignaling && typeof signaling.forceReconnect === "function"
-        ? await signaling.forceReconnect(camera.broker || null)
-        : await signaling.startListening(camera.broker || null);
+      (forceFreshSignaling || brokerOverrideUrl) && typeof signaling.forceReconnect === "function"
+        ? await signaling.forceReconnect(brokerHint)
+        : await signaling.startListening(brokerHint);
     if (closed || gen !== sessionGen) return;
 
     if (!mqttConnected && typeof signaling.forceReconnect === "function") {
       logger.w("WebRTC", "Initial MQTT connect failed; retrying once with fresh socket");
-      mqttConnected = await signaling.forceReconnect(camera.broker || null);
+      mqttConnected = await signaling.forceReconnect(brokerHint);
       if (closed || gen !== sessionGen) return;
     }
     if (!mqttConnected) {
@@ -564,15 +575,14 @@ export function createWebRtcViewerSession({
       const candObj = {
         sdpMid: ev.candidate.sdpMid ?? "0",
         sdpMLineIndex: ev.candidate.sdpMLineIndex ?? 0,
-        sdp: ev.candidate.candidate
+        sdp: ev.candidate.candidate,
+        sid: attemptSid
       };
-      localCandidates.push(candObj);
+      if (localCandidates.length < MAX_ICE_CANDIDATES) {
+        localCandidates.push(candObj);
+      }
       signaling
-        .sendSignalingMessage(
-          camera.deviceId,
-          { type: "ICE_CANDIDATE", ...candObj },
-          sharedKeyBytes
-        )
+        .sendPairedMessage(camera, { type: "ICE_CANDIDATE", ...candObj })
         .catch(() => {});
     };
 
@@ -663,8 +673,6 @@ export function createWebRtcViewerSession({
       return;
     }
 
-    // Arm bounded 15s countdown and Offer retry BEFORE transmitting Offer so a slow/stalled
-    // MQTT publish can never freeze Step 2 unboundedly.
     let remaining = DEFAULT_TIMEOUT_SEC;
     countdownTimer = setInterval(() => {
       if (closed || gen !== sessionGen || isRemoteDescSet) {
@@ -683,14 +691,21 @@ export function createWebRtcViewerSession({
         setState("CAMERA_TIMEOUT", { timeoutSec: DEFAULT_TIMEOUT_SEC });
         autoRetryTimeoutTimer = setTimeout(() => {
           if (!closed && gen === sessionGen && currentState === "CAMERA_TIMEOUT") {
-            logger.i("WebRTC", "Auto-retrying after CameraTimeout...");
+            const activeUrl =
+              typeof signaling.getActiveBrokerUrl === "function" ? signaling.getActiveBrokerUrl() : null;
+            const altUrl = activeUrl ? getAlternateBrokerUrl(activeUrl) : null;
+            if (altUrl) {
+              brokerOverrideUrl = altUrl;
+              logger.i("WebRTC", `Auto-retrying after CameraTimeout on alternate broker: ${altUrl}`);
+            } else {
+              logger.i("WebRTC", "Auto-retrying after CameraTimeout...");
+            }
             startAttempt({ forceFreshSignaling: true });
           }
         }, AUTO_RETRY_AFTER_TIMEOUT_MS);
       }
     }, 1000);
 
-    // Bounded Offer retries (every 3s, extended to 8s once CAMERA_WAKING arrives to avoid clobbering PA)
     let attempt = 1;
     const scheduleRetry = (customDelayMs = null) => {
       clearTimeout(retryTimer);
@@ -717,19 +732,14 @@ export function createWebRtcViewerSession({
         if (attempt >= 2 && currentState === "CONNECTING") {
           setState("WAITING_RESPONSE");
         }
-        await signaling.sendSignalingMessage(
-          camera.deviceId,
-          { type: "OFFER", sdp: localOfferSdp },
-          sharedKeyBytes,
+        await signaling.sendPairedMessage(
+          camera,
+          { type: "OFFER", sdp: localOfferSdp, sid: attemptSid },
           { isOffer: true }
         );
         for (const cand of localCandidates) {
           signaling
-            .sendSignalingMessage(
-              camera.deviceId,
-              { type: "ICE_CANDIDATE", ...cand },
-              sharedKeyBytes
-            )
+            .sendPairedMessage(camera, { type: "ICE_CANDIDATE", ...cand })
             .catch(() => {});
         }
         scheduleRetry();
@@ -738,10 +748,9 @@ export function createWebRtcViewerSession({
     rescheduleOfferRetry = (delayMs) => scheduleRetry(delayMs);
     scheduleRetry();
 
-    const offerSent = await signaling.sendSignalingMessage(
-      camera.deviceId,
-      { type: "OFFER", sdp: localOfferSdp },
-      sharedKeyBytes,
+    const offerSent = await signaling.sendPairedMessage(
+      camera,
+      { type: "OFFER", sdp: localOfferSdp, sid: attemptSid },
       { isOffer: true }
     );
     if (!offerSent && !closed && gen === sessionGen && !isRemoteDescSet) {
@@ -753,6 +762,10 @@ export function createWebRtcViewerSession({
     closed = false;
     unsubSignalingMsg = signaling.onMessage(async ({ senderId, message }) => {
       if (closed || senderId !== camera.deviceId || !message) return;
+      // Enforce strict sid binding on all session responses (kills cross-reload replay)
+      if (!message.sid || message.sid !== currentAttemptSid) {
+        return;
+      }
       switch (message.type) {
         case "CAMERA_WAKING": {
           cameraWakingReceived = true;
@@ -786,6 +799,11 @@ export function createWebRtcViewerSession({
           const now = nowFn();
           const step2Dur = Math.max(50, now - stepStartMs);
           stepStartMs = now;
+          brokerOverrideUrl = null;
+          if (typeof signaling.getActiveBrokerHost === "function") {
+            const workingBroker = signaling.getActiveBrokerHost();
+            storage.updateCamera(camera.deviceId, { broker: workingBroker }).catch(() => {});
+          }
           updateProgress({
             currentStep: ViewerConnectionStep.ESTABLISHING_LINK,
             step2DurationMs: step2Dur,
@@ -796,8 +814,8 @@ export function createWebRtcViewerSession({
             storage.updateCamera(camera.deviceId, { name: cameraName }).catch(() => {});
             onCameraUpdate({ name: cameraName });
           }
-          if (typeof message.fps === "number") {
-            onCameraUpdate({ fps: message.fps });
+          if (typeof message.fps === "number" && Number.isFinite(message.fps) && message.fps >= 0 && message.fps <= 240) {
+            onCameraUpdate({ fps: Math.round(message.fps) });
           }
           if (pc) {
             try {
@@ -812,11 +830,7 @@ export function createWebRtcViewerSession({
               await flushPendingIce();
               for (const cand of localCandidates) {
                 signaling
-                  .sendSignalingMessage(
-                    camera.deviceId,
-                    { type: "ICE_CANDIDATE", ...cand },
-                    sharedKeyBytes
-                  )
+                  .sendPairedMessage(camera, { type: "ICE_CANDIDATE", ...cand })
                   .catch(() => {});
               }
             } catch (err) {
@@ -830,7 +844,9 @@ export function createWebRtcViewerSession({
           break;
         case "REJECT":
           clearConnectionTimers();
-          setState("REJECTED", { reason: message.reason || "REJECTED" });
+          setState("REJECTED", {
+            reason: sanitizeDeviceName(message.reason || "REJECTED", "REJECTED")
+          });
           break;
         default:
           break;
@@ -876,7 +892,6 @@ export function createWebRtcViewerSession({
         const newTrack = stream.getAudioTracks()[0] || null;
         if (!newTrack) return false;
 
-        // If user released/cancelled while iOS permission prompt was open, abort cleanly
         if (closed || seq !== pttPressSeq) {
           try {
             newTrack.stop();
@@ -924,6 +939,15 @@ export function createWebRtcViewerSession({
     start,
     reconnect: () => {
       iceWatchdogRetried = false;
+      if (currentState === "CAMERA_TIMEOUT") {
+        const activeUrl =
+          typeof signaling.getActiveBrokerUrl === "function" ? signaling.getActiveBrokerUrl() : null;
+        const altUrl = activeUrl ? getAlternateBrokerUrl(activeUrl) : null;
+        if (altUrl) {
+          brokerOverrideUrl = altUrl;
+          logger.i("WebRTC", `Manual reconnect after CameraTimeout switching to alternate broker: ${altUrl}`);
+        }
+      }
       return startAttempt({ forceFreshSignaling: true });
     },
     notifyFirstFrame() {
@@ -955,6 +979,12 @@ export function createWebRtcViewerSession({
       teardownPeer();
     },
     _getState: () => currentState,
-    _getProgress: () => ({ ...progress })
+    _getProgress: () => ({ ...progress }),
+    _getAttemptSid: () => currentAttemptSid,
+    _getIceCacheSizes: () => ({
+      seen: seenRemoteCandidates.size,
+      pending: pendingRemoteCandidates.length,
+      local: localCandidates.length
+    })
   };
 }

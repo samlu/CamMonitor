@@ -9,7 +9,7 @@ CamMonitor is a peer-to-peer camera monitoring Android application running acros
 * **Testability & Quality Assurance:** Architected for 100% deterministic testability with interface-driven abstraction layers, fake implementations, Coroutine `TestDispatcher` time control, and comprehensive Unit, Integration, and Compose UI test suites.
 * **Platform & SDK Targets:**
   * **Application ID / Package Name:** `com.a0soft.gphone.camonitor`
-  * **Current App Version:** `1.3.1` (`versionCode = 100300199`)
+  * **Current App Version:** `2.0.0` (`versionCode = 200000099`, Protocol v2 — breaking upgrade from v1.x)
   * **Minimum SDK (`minSdk`):** `28` (Android 9 Pie)
   * **Target SDK (`targetSdk`):** `37` (Android 17)
   * **Compile SDK (`compileSdk`):** `37`
@@ -77,10 +77,12 @@ CamMonitor/
 │       │   │   │   │   ├── ReleaseChecker.kt    # GitHub Releases REST API client
 │       │   │   │   │   └── UpdatePreferenceManager.kt # Throttling, skipped versions, and cached updates
 │       │   │   │   ├── security/
-│       │   │   │   │   ├── CryptoUtils.kt   # ECDH, ECDSA, HKDF-SHA256, AES-GCM-256 operations
-│       │   │   │   │   └── SecurityRepository.kt # KeyStore management, paired devices CRUD, envelopes
+│       │   │   │   │   ├── CryptoUtils.kt   # ECDH, ECDSA, RFC 5869 HKDF-SHA256, AES-GCM-256 + AAD
+│       │   │   │   │   ├── ProtocolV2.kt    # v2 constants, pkHash, canonical AAD/sig, opaque topics
+│       │   │   │   │   ├── RateLimiter.kt   # Per-peer token bucket & auth-failure cooldown limiter
+│       │   │   │   │   └── SecurityRepository.kt # KeyStore management, role-isolated cache, v2 migration
 │       │   │   │   ├── signaling/
-│       │   │   │   │   └── SignalingClient.kt # HiveMQ MQTT TLS signaling & encrypted exchange
+│       │   │   │   │   └── SignalingClient.kt # HiveMQ/EMQX TLS+SNI failover, opaque daily topics, workers
 │       │   │   │   └── webrtc/
 │       │   │   │       └── WebRtcManager.kt # WebRTC PeerConnection, SDP offer/answer, DataChannel
 │       │   │   ├── service/
@@ -106,6 +108,7 @@ CamMonitor/
 │       │   │       ├── common/                      # AudioRouting, Battery, Locale, QR, Lifecycle, Notifications
 │       │   │       └── theme/                       # Material3 Color & Theme definitions
 │       │   └── res/
+│       │       ├── xml/data_extraction_rules.xml    # Blocks Android 12+ cloud backup & device transfer
 │       │       ├── values/strings.xml               # English / Default strings
 │       │       ├── values-b+zh+Hant/strings.xml     # Traditional Chinese (Taiwan)
 │       │       ├── values-b+zh+Hans/strings.xml     # Simplified Chinese
@@ -128,7 +131,7 @@ To eliminate cross-platform drift between Android and the static Web Viewer (and
   * `logging`: `maxFileSizeMb`, `maxBackupFiles`, `androidMemoryEntries`, `webMemoryEntries`.
 * **Android Code Generation:** `GenerateAppConfigTask` in `app/build.gradle.kts` validates the merged JSON and emits compile-time `com.a0soft.gphone.camonitor.config.AppConfig` (`const val` primitives/strings + typed `BrokerConfig` / `IceServerConfig` lists) into each variant's generated Kotlin sources. Existing companion constants delegate to `AppConfig.*`.
 * **Web Viewer Sync:** `node scripts/sync-web-config.mjs` validates the same merged JSON, writes `docs/viewer/src/config.js` (`APP_CONFIG`), and keeps `docs/viewer/index.html`'s CSP `connect-src` aligned with `signaling.brokers[]` (`--check` verifies zero drift).
-* **Protocol Invariants Kept Hardcoded:** Cryptographic domain separation (`secp256r1`, `CamMonitor-OTP`, `CamMonitor-E2EE`, 12B GCM IV / 128-bit tag), anti-replay windows (`±120s`), and storage/channel identifiers remain intentionally hardcoded to prevent silent wire incompatibilities or upgrade regressions.
+* **Protocol Invariants Kept Hardcoded:** Cryptographic domain separation (`secp256r1`, Protocol v2 RFC 5869 HKDF salts/infos, 12B GCM IV / 128-bit tag, canonical `|` AAD/sig framing, opaque daily topic derivation), anti-replay windows (`±120s`, fail-closed 2,000 nonce cap), payload/ICE/DataChannel bounds (`64 KB` / `16 KB` / `4 KB` / `200` candidates), and storage/channel identifiers remain intentionally hardcoded to prevent silent wire incompatibilities or downgrade regressions.
 * **Parity Tests:** `AppConfigParityTest.kt` (Android JVM) and `docs/viewer/test/config.test.js` (Node.js) verify Android, Web Viewer, and CSP match `cammonitor.config.json`.
 
 ---
@@ -153,63 +156,54 @@ sequenceDiagram
     Note over PB: Pairing Complete. Store PA PubKey.
 ```
 
-### 2.1 Cryptographic Primitives & Storage
+### 2.1 Cryptographic Primitives & Storage (Protocol v2)
 1. **Device Identity Keys:**
-   * Each device generates an asymmetric **ECDSA (secp256r1 / NIST P-256)** keypair stored in the **Android Keystore** (`AndroidKeyStore` provider).
-   * Private keys are hardware-backed (TEE/StrongBox) and never exportable in plaintext.
-2. **Key Storage & Whitelisting:**
-   * **Camera (PA):** Maintains an **Authorized Viewer Whitelist** (maximum 8 paired devices, `MAX_PAIRED_VIEWERS = 8`; maximum 2 simultaneous active streams, `MAX_CONCURRENT_VIEWERS = 2`) containing:
-     * `viewerDeviceId`: String (UUID v4)
-     * `viewerPublicKey`: String (Base64 X.509 encoded public key)
-     * `deviceAlias`: String (e.g., "Dad's Pixel 8")
-     * `pairedTimestamp`: Long
-   * **Viewer (PB):** Can pair with up to **8 Camera devices** (`MAX_PAIRED_CAMERAS = 8`) containing:
-     * `cameraDeviceId`: String (UUID v4)
-     * `cameraPublicKey`: String (Base64 X.509 encoded public key)
-     * `cameraAlias`: String (e.g., "Living Room Cam")
-     * `pairedTimestamp`: Long
-   * Whitelist, local device name, and the software identity key (API 28–30, where Android Keystore lacks ECDH key agreement) are persisted in Android `EncryptedSharedPreferences` backed by `MasterKey`.
-   * **In-Memory Paired Device Cache (MQTT DoS Defense):** To protect against CPU, flash I/O, and thermal exhaustion attacks on the unauthenticated public MQTT broker (`cammonitor/<deviceId>/rx`), `DefaultSecurityRepository` caches parsed `PairedDevice` entries in a thread-safe `ConcurrentHashMap`. Incoming packet whitelist checks execute in $O(1)$ memory without invoking KeyStore/Tink AES-SIV hardware decryption.
-   * **Secure storage failure model (fail closed, never plaintext on disk):** opening the store is retried once (transient Keystore errors); if it still fails, the corrupt store and master-key alias are wiped and recreated (user must re-pair); if that also fails, identity and pairings are held **in memory only** for the process (`InMemorySharedPreferences`) and an ERROR is logged. Plaintext `cammonitor_prefs` files written by earlier builds are migrated into the encrypted store (if it has no identity yet) and then deleted only if legacy cryptographic identity keys were present. Non-security UI preferences (e.g. permission rationale history) reside in a separate `"cammonitor_ui_prefs"` store.
+   * Each device generates an asymmetric **NIST P-256 (`secp256r1`)** EC keypair stored in **Android Keystore** (`AndroidKeyStore`, `PURPOSE_SIGN | PURPOSE_VERIFY | PURPOSE_AGREE_KEY`, `DIGEST_SHA256` only — `DIGEST_NONE` disabled) on API 31+, or encrypted software EC keys on API 28–30.
+   * KeyStore initialization retries transient failures up to 2 times without sticky downgrade to software keys. Private keys are hardware-backed (TEE/StrongBox) and never exportable in plaintext.
+   * **Breaking v2.0.0 Upgrade Migration:** On first launch after upgrading from v1.x (`protocol_schema_version < 2`), `DefaultSecurityRepository` cleanly wipes legacy v1 pairings, Offer HWMs, connect durations, and connection history, and rotates the device UUID + KeyStore keypair (preserving only the user's custom `device_name`) so legacy UUIDs previously exposed on public `cammonitor/+/rx` topics are permanently retired.
+2. **Key Storage, Role Isolation & Whitelisting:**
+   * **Camera (PA):** Maintains an **Authorized Viewer Whitelist** (`MAX_PAIRED_VIEWERS = 8`, `MAX_CONCURRENT_VIEWERS = 2`) with `deviceId`, `publicKeyBase64`, `name`, `pairedTimestamp`, `role = "VIEWER"`, and last-working `broker`.
+   * **Viewer (PB):** Maintains up to **8 Camera devices** (`MAX_PAIRED_CAMERAS = 8`) with `role = "CAMERA"` and last-working `broker`.
+   * **Role-Isolated In-Memory Cache (`"$deviceId:$role"`):** `DefaultSecurityRepository` caches parsed `PairedDevice` entries keyed by `deviceId:role` so mutual Camera+Viewer pairings between the same two phones never overwrite each other and incoming lookups execute in $O(1)$ memory without touching `EncryptedSharedPreferences`.
+   * **Backup & Device-Transfer Blocking:** `AndroidManifest.xml` specifies `android:allowBackup="false"` and `android:dataExtractionRules="@xml/data_extraction_rules"` excluding `sharedpref` and `files/logs/` from both `<cloud-backup>` and `<device-transfer>` on Android 12+.
+   * **Secure storage failure model (fail closed, never plaintext on disk):** opening the store is retried once; if corrupt, store + master key are wiped and recreated; if still unrecoverable, falls back to in-memory only (`InMemorySharedPreferences`) and logs ERROR. Non-security UI preferences live in `"cammonitor_ui_prefs"`.
+3. **Standard RFC 5869 HKDF-SHA256 & Directional Key Separation:**
+   * **OTP Keys (Pairing):** `otpReqKey`, `otpConfirmKey`, and `pairTopicKey` are derived via standard RFC 5869 HKDF-SHA256 (Extract with salt `"CamMonitor-v2-OTP-Salt"`, Expand with distinct info labels `"CamMonitor-v2-OTP-Req"`, `"CamMonitor-v2-OTP-Confirm"`, `"CamMonitor-v2-Pair-Topic"`).
+   * **Paired E2EE & Mailbox Keys:** ECDH shared secret is extracted with salt `"CamMonitor-v2-ECDH-Salt"` (cached by SHA-256 hash of key identifiers, never raw private key strings, evicted on peer revocation) and expanded into directional AES-256-GCM keys (`"CamMonitor-v2-E2EE|<senderId>|<recipientId>"` so `PA→PB ≠ PB→PA`) and per-pair mailbox topic key (`"CamMonitor-v2-Topic-Key"`).
 
-### 2.2 Pairing Security Lifecycle & Device Naming
+### 2.2 Pairing Security Lifecycle, QR Fingerprinting & Device Naming
 * **Device Name Configuration on PA:**
-  * Default name generated as `"CamMonitor-" + last 4 chars of UUID` (e.g., `"CamMonitor-8A2F"`).
-  * User can customize/rename this at any time via PA's UI.
-  * Name length: 1 to 32 UTF-8 characters. Input is sanitized to clamp to 32 characters and strip ISO control characters while preserving multilingual CJK text, spaces, and punctuation (`「」`, `&`, `#`).
-* **Ephemeral One-Time Token (OTP):**
-  * The QR code payload contains a cryptographically random 256-bit pairing secret (`pairingOtp`).
-  * The OTP is **single-use and short-lived** (expires after 5 minutes or immediately upon a successful pairing).
-  * If the pairing screen on PA is dismissed or cancelled, the OTP is instantly discarded.
-* **Mutual Authentication Handshake & Identity Protection:**
-  * PB encrypts its enrollment payload with a key derived from the OTP via HKDF-SHA256.
-  * PA verifies the OTP. If valid, PA pins PB's public key into its hardware-backed whitelist.
-  * **Public Key Immutability Guard:** If a `PairRequest` claims a `deviceId` that is already paired but provides a different public key, PA rejects the handshake with a security warning. An existing device cannot be overwritten or displaced without being explicitly revoked first in "Manage Devices".
-  * Once 8 viewers are paired, PA closes the pairing interface and rejects any further pairing requests. At runtime, up to 2 paired viewers may stream simultaneously (`MAX_CONCURRENT_VIEWERS = 2`); a 3rd simultaneous viewer receives `Reject("MAX_CAPACITY_REACHED")` until an active slot frees up.
+  * Default name `"CamMonitor-" + last 4 chars of UUID`, customizable 1–32 Unicode code points, sanitized via `sanitizeDeviceName()` (trims whitespace, strips ISO control characters, preserves CJK & punctuation).
+* **Ephemeral One-Time Token (OTP) & Public Key Pinning (`pkHash`):**
+  * QR payload (`ver = 2`) includes 256-bit `secret` (min 32 chars), camera's active `broker`, and `pkHash = base64url(SHA-256(paSpki)[0..15])` (22 chars, 128-bit collision resistance).
+  * **Screenshot Protection:** `CameraPairingScreen` sets `WindowManager.LayoutParams.FLAG_SECURE` while displayed to prevent screenshots and screen recordings of the pairing QR/OTP.
+  * **Strict Single-Use Lock:** OTP expires after 5 minutes or locks strictly to the first confirmed `pbDeviceId` (`confirmedDeviceId`) during the 4-second `PAIR_CONFIRM` retransmission window, rejecting any second device attempting to hijack the same OTP.
+  * **Mutual Authentication Handshake & Public Key Immutability Guard:** PB encrypts `PAIR_REQUEST` with `otpReqKey` to PA's ephemeral opaque topic (`HMAC(pairTopicKey, "pa-rx|" + paId)`). PA replies with `PAIR_CONFIRM` encrypted with `otpConfirmKey` to PB's ephemeral opaque topic (`HMAC(pairTopicKey, "pb-rx|" + paId + "|" + pbId)`). PB verifies `constantTimeEquals(SHA256_16(paPub), qr.pkHash)` (defeating shared-link MitM), verifies ECDSA PoP, and enforces the Public Key Immutability Guard before saving. Legacy v1 QR codes fail fast with explicit `VersionMismatch` UI feedback.
 
-### 2.3 Signaling Message Authentication & Anti-Replay
-Every signaling envelope sent over the public MQTT broker is structured as:
+### 2.3 Protocol v2 Zero-Metadata Envelopes, Opaque Topics & Anti-Replay
+Every v2 signaling envelope published on the public MQTT broker carries **zero plaintext device UUIDs**:
 
 ```json
 {
-  "senderId": "pb-uuid",
-  "recipientId": "pa-uuid",
-  "timestamp": 1728723600000,
-  "nonce": "random-16-bytes-hex",
-  "ciphertext": "base64-aes-256-gcm-payload",
+  "v": 2,
+  "ts": 1764000000000,
+  "n": "32-char-lowercase-hex-16-bytes",
   "iv": "base64-12-bytes-iv",
+  "ct": "base64-aes-256-gcm-ciphertext",
   "tag": "base64-16-bytes-gcm-tag",
-  "signature": "base64-ecdsa-signature-of-envelope"
+  "sig": "base64-ecdsa-der-signature"
 }
 ```
 
-* **Verification Protocol on PA:**
-  1. **Whitelist Check:** Is `senderId` present in PA's Authorized Viewer Whitelist? If NO $\to$ Silently discard (evaluated via in-memory cache).
-  2. **Replay Window Check:** Is `timestamp in (currentTime - 120s)..(currentTime + 120s)` (evaluated using overflow-safe bounds checks to prevent `Math.abs(Long.MIN_VALUE)` two's complement bypass) AND is `nonce` unseen? If NO $\to$ Silently discard. The 120 s tolerance (`TIMESTAMP_TOLERANCE_MS`) is deliberate: spare Wi-Fi-only phones without SIM/NTP routinely drift 30–60 s versus the viewer. Nonces are cached in memory only (retention = tolerance), because persisting every trickle-ICE nonce would add flash writes and connect latency.
-  2a. **Offer High-Water Mark (restart-safe replay defense):** For SDP `OFFER` messages (ECDH-keyed only), PA additionally requires `timestamp` to be strictly greater than the last accepted Offer timestamp from the same `senderId`. The mark is persisted in the secure store (one small write per accepted Offer, never per ICE candidate) and cleared when the device is unpaired. This prevents a captured Offer from waking the camera after a process restart. Limitation: if a viewer's clock is stepped backwards after it sent a future-dated Offer, its Offers are rejected until its clock catches up (bounded by the 120 s tolerance).
-  3. **Signature Verification:** Verify `signature` over `(senderId + recipientId + timestamp + nonce + ciphertext)` using the stored `viewerPublicKey`. If Invalid $\to$ Silently discard.
-  4. **Decryption:** Decrypt `ciphertext` via AES-256-GCM using the shared secret derived from ECDH (PA Private Key + PB Public Key).
-* **Zero-Leakage Guarantee:** Unauthorized third parties cannot trigger camera activation, read SDP metadata, or inject malicious SDP offers.
+* **Opaque Daily-Rotating Topics & Anonymous Client IDs:**
+  * Clients connect with ephemeral random MQTT client IDs (`c-<16hex>`).
+  * Each paired peer receives its own daily-rotating opaque inbox topic (`<2hex>/<30hex>` = first 16 bytes of `HMAC-SHA256(pairMailboxKey, "rx|<recipientId>|<dayBucket>")`, subscribed for `dayBucket - 1..+1` with a 15-minute UTC rollover watcher). No `cammonitor/` prefix or device UUID ever appears on MQTT topics.
+* **Verification Protocol (AES-GCM Before ECDSA):**
+  1. **Bounded Queue, Size Cap & Per-Peer Rate Limiter:** Frames flow through a bounded `Channel(128, DROP_OLDEST)` with 2 workers. Payloads $> 64\text{ KB}$ (paired) or $> 16\text{ KB}$ (pairing) are dropped before JSON parsing. `PeerRateLimiter` enforces a token bucket (`60` burst / `30/s` refill) and a `5s` cooldown after `10` auth failures within `10s`.
+  2. **Topic-Bound Sender Resolution & Replay Window:** Sender is determined by the subscribed opaque topic binding. `v == 2`, `n` matches `^[0-9a-f]{32}$`, `ts` is within `now ± 120s` (overflow-safe), and `seenNonces` is capped fail-closed at `2,000` unexpired entries (expired entries are swept on throttle; unexpired nonces are never evicted).
+  3. **AES-256-GCM Decrypt FIRST (with Canonical AAD):** Strictly enforces `iv.size == 12` and `tag.size == 16` with canonical `|`-delimited AAD (`cm2|e2ee|<sender>|<recipient>|<ts>|<n>`, `cm2|pair-req|<paId>|<ts>|<n>`, or `cm2|pair-confirm|<paId>|<pbId>|<ts>|<n>`). Failed auth rolls back the reserved nonce and emits a throttled `WARN` (no stack trace).
+  4. **ECDSA P-256 Verify SECOND:** Verifies ASN.1 DER signature over canonical `|`-delimited input covering `iv`, `ct`, and `tag`.
+  5. **Offer HWM & Session ID (`sid`) Isolation:** `Offer` timestamps are checked against the persisted per-sender High-Water Mark (`OfferReplayGuard`). All session messages (`Offer`, `Answer`, `IceCandidate`, `Reject`, `CameraWaking`) require a 64-bit hex `sid`; stale/mismatched `sid` frames are ignored. Remote/local ICE candidate caches are capped at `200` per peer. DataChannel control frames are capped at `4 KB` with strict numeric/enum validation (`pct 0..100`, `fps 0..240`, `mode ∈ {AUTO, NIGHT, NORMAL}`, `name ≤ 256`).
 
 ### 2.4 Dynamic Device Renaming Synchronization
 * When a user renames PA (either in Home Screen or while streaming):
@@ -638,7 +632,7 @@ Every signaling envelope sent over the public MQTT broker is structured as:
 * **Header Branding:**
   * App Icon: Layered vector squircle (96dp, dark background `#121212` with cyan/emerald foreground).
   * App Title: `"CamMonitor"` (HeadlineMedium, bold).
-  * Version String: `"Version 1.3.1"` (`BuildConfig.VERSION_NAME`, BodyLarge, muted outline color).
+  * Version String: `"Version 2.0.0"` (`BuildConfig.VERSION_NAME`, BodyLarge, muted outline color).
   * **Check for Updates Action (`FilledTonalButton`):**
     * Allows users to manually query GitHub Releases on demand.
     * Icon: `Icons.Default.Refresh` or a 16dp `CircularProgressIndicator` while checking.
@@ -719,18 +713,16 @@ flowchart LR
   * Both phones behind Cone / Port-Restricted NAT.
 * **Out-of-Scope Scenario:** Both phones behind Carrier-Grade Symmetric NAT simultaneously across WAN.
 
-### 6.3 Signaling Resiliency & Reconnection Protocol
-* **IPv4 DNS Candidate Priority for Cellular / Dual-Stack Networks:**
-  * Dual-stack cellular (LTE / 5G) network interfaces on Android prioritize IPv6 resolution by default. However, certain public MQTT brokers (such as `broker.hivemq.com`) advertise AAAA DNS records whose endpoints actively refuse connections on port 1883/8883.
-  * `MqttSignalingClient` queries all IP addresses via `InetAddress.getAllByName()` and prioritizes IPv4 candidates (`Inet4Address`) before IPv6 candidates, guaranteeing seamless connections across both IPv4 Wi-Fi and IPv6/464XLAT cellular connections.
-* **Generation-Guarded MQTT Client Lifecycle (`clientGeneration`):**
-  * Prevents race conditions and false disconnection events caused by delayed disconnect callbacks from earlier client instances when network drops occur.
-  * Disconnect callbacks matching only the active `clientGeneration` and clients that were actually connected (`hasEverConnected`) update `_isConnectedFlow` and trigger the backoff loop.
-* **Autonomous Exponential Backoff Reconnection Loop:**
-  * When disconnected from the broker while signaling is desired, an asynchronous reconnect loop retries connection with exponential backoff: `2000ms -> 4000ms -> 8000ms -> 15000ms` (capped at 15s).
-  * Automatically resubscribes to the device's incoming RX topic (`cammonitor/<deviceId>/rx`) upon successful reconnection.
-* **Two-Stage Await in `sendEnvelope`:**
-  * Outbound signaling messages verify broker connection with a primary 7-second await timeout and a secondary 5-second retry before dropping, preventing message failures during transient broker handshakes.
+### 6.3 Signaling Resiliency, Dual-Broker Failover & TLS SNI Preservation
+* **IPv4-First DNS Resolution with Preserved TLS SNI:**
+  * Dual-stack cellular (LTE / 5G) interfaces prioritize IPv6, yet some public brokers reject port 8883 on IPv6 endpoints.
+  * `MqttSignalingClient` orders resolved `Inet4Address` candidates ahead of `Inet6Address` while constructing each `InetSocketAddress` via `InetAddress.getByAddress(canonicalHost, addr.address)` (`buildSniSocketAddress`) + `HttpsURLConnection.getDefaultHostnameVerifier()`, preserving the exact TLS SNI hostname and X.509 SAN verification against both `broker.hivemq.com` and `broker.emqx.io`.
+* **Automatic Dual-Broker Failover (`broker.hivemq.com` ↔ `broker.emqx.io`):**
+  * `resolveBrokerOrder(preferredHost)` prioritizes the allowlisted preferred broker (e.g. `PairedDevice.broker` or `PairingPayload.broker`) and automatically fails over to the secondary broker on connect timeout/error. On `CameraTimeout`, viewers alternate to the secondary broker (`alternateBrokerHost`) and persist the working broker host once `Answer` arrives.
+* **Generation-Guarded Lifecycle, Daily Topic Rollover & Publish Recovery:**
+  * Disconnect callbacks are guarded by `clientGeneration` and `hasEverConnected`; reconnect backoff is `2s → 4s → 8s → 15s`.
+  * Subscriptions use per-pair daily-rotating opaque topics (`dayBucket - 1..+1`) refreshed automatically by a 15-minute rollover watcher and on pair/unpair events (`refreshSubscriptions()`).
+  * Outbound QoS-1 publishes enforce a `5s` timeout (`PUBLISH_TIMEOUT_MS`) with single-shot force-reconnect + retry on zombie sockets.
 
 ### 6.4 WebRTC ICE Candidate Buffering, Deduplication & Sink Lifecycle
 * **Pre-SDP ICE Candidate Buffering:**
@@ -752,8 +744,9 @@ flowchart LR
   * Hardware KeyStore ECDH key agreement (`KeyProperties.PURPOSE_AGREE_KEY`) is utilized on API 31+; devices on API 28-30 seamlessly fall back to encrypted software EC keys (`secp256r1`) stored in encrypted preferences (`cammonitor_secure_prefs`).
   * Foreground Service launch handles API 28 foreground service startup and adapts `foregroundServiceType="camera"` dynamically for API 29+.
 * **`compileSdk = 37` & `targetSdk = 37` (Android 17):**
-  * **Mandatory Foreground Service Types (API 34+):** Service declared with `android:foregroundServiceType="camera"` (only requires `CAMERA` and `FOREGROUND_SERVICE_CAMERA` permissions).
+  * **Mandatory Foreground Service Types (API 34+):** Service declared with `android:foregroundServiceType="camera|microphone"` (requires `CAMERA`, `RECORD_AUDIO`, `FOREGROUND_SERVICE_CAMERA`, and `FOREGROUND_SERVICE_MICROPHONE` permissions).
   * **Runtime Notification Permission (API 33+):** `POST_NOTIFICATIONS` requested prior to launching PA Camera Service.
+  * **Runtime Local Network Protection (API 37+ / Android 17):** `ACCESS_LOCAL_NETWORK` (shown to users under the **Nearby devices** / **鄰近裝置** permission group) is declared in `AndroidManifest.xml` and requested at runtime on both PA (Camera) and PB (Viewer) devices. Without this permission on API 37+, Android's kernel BPF firewall drops all private-subnet LAN (`192.168.x.x`, `10.x.x.x`, `172.16.x.x`) WebRTC ICE packets, breaking same-Wi-Fi P2P connections. If permanently denied on a WAN-only Viewer, `ViewerModeScreen` allows WAN entry and surfaces a targeted Nearby devices Settings dialog if ICE fails.
   * **16 KB Memory Page Size Support (API 35+):** Native `.so` libraries must be built with `-Wl,-z,max-page-size=16384` to prevent crashes on modern 16KB page size devices.
   * **Edge-to-Edge & Cutout Inset Handling (API 35+):** Enforced full edge-to-edge layout via `enableEdgeToEdge()` in Jetpack Compose activities. Fullscreen video viewports draw edge-to-edge behind system bars, while interactive HUD overlays and `Scaffold` screens strictly consume `WindowInsets.safeDrawing` / `.safeDrawingPadding()` to eliminate overlap with status bars, navigation bars, and camera display cutouts.
 
@@ -765,6 +758,7 @@ flowchart LR
 | `android.permission.RECORD_AUDIO` | Yes | Yes (PTT) | 28 | Audio streaming & Push-to-Talk intercom |
 | `android.permission.INTERNET` | Yes | Yes | 28 | WebRTC & MQTT signaling |
 | `android.permission.ACCESS_NETWORK_STATE` | Yes | Yes | 28 | Network type detection & ICE restart |
+| `android.permission.ACCESS_LOCAL_NETWORK` | Yes | Yes | 37 | Android 17 Local Network Protection runtime permission (under **Nearby devices**) required for same-LAN WebRTC P2P ICE connectivity |
 | `android.permission.CHANGE_NETWORK_STATE` | Yes | No | 28 | Wi-Fi socket routing optimization |
 | `android.permission.POST_NOTIFICATIONS` | Yes | No | 33 | Sticky Foreground Service notification |
 | `android.permission.FOREGROUND_SERVICE` | Yes | No | 28 | Background service persistence |
@@ -963,10 +957,11 @@ CamMonitor is distributed as a standalone APK via GitHub Releases. To keep users
   * Compares numerical `major`, `minor`, `patch` components in order.
   * Pre-release versions (`1.0.8-alpha`) have lower precedence than normal releases (`1.0.8`).
 
-### 9.3 Release Checker & GitHub REST API
+### 9.3 Release Checker, URL Allowlist & Release R8 Hardening
 * Endpoint: `https://api.github.com/repos/samlu/CamMonitor/releases/latest`
-* Headers: `Accept: application/vnd.github.v3+json`, `User-Agent: CamMonitor-App`.
-* Parses tag name, release title, changelog/body, release page HTML URL, published timestamp, and APK asset download URL.
+* Headers: `Accept: application/vnd.github+json`, `User-Agent: CamMonitor-Android/<version>`.
+* Enforces a 256 KB HTTP body cap (`readBoundedUtf8`) and validates `html_url` via `ReleaseChecker.sanitizeReleaseUrl()` strictly against `https://github.com/<owner>/<repo>/` before launching an external browser (falling back to `AppConfig.GITHUB_RELEASES_URL` on any untrusted host/scheme/path).
+* Release APKs enable R8 code minification (`isMinifyEnabled = true`) and resource shrinking (`isShrinkResources = true`) with scoped keep rules in `app/proguard-rules.pro`.
 * Evaluates result against `BuildConfig.VERSION_NAME`:
   * Returns `ReleaseCheckResult.UpdateAvailable(release)` if remote > local.
   * Returns `ReleaseCheckResult.UpToDate` if remote $\le$ local.
@@ -996,21 +991,22 @@ To guarantee that every pre-release and final release provides a strictly monoto
 
 ---
 
-## 10. Browser-Based Web Viewer (Static PWA in `docs/viewer/`)
+## 10. Browser-Based Web Viewer (Static PWA in `docs/viewer/`, Protocol v2)
 
-* **Hosting & Routing:** Served statically from `main / docs` on GitHub Pages at `https://samlu.github.io/CamMonitor/viewer/` (with `docs/.nojekyll` and `docs/index.html` redirecting `/` to `./viewer/` while preserving `window.location.search` and `window.location.hash`). Developer self-hosting steps are documented in `WEB_VIEWER_DEPLOY.md`.
-* **Zero-Build ES Modules & Vendored Dependencies:** Uses zero-build-step ES modules (`config.js`, `app.js`, `crypto.js`, `storage.js`, `signaling.js`, `pairing.js`, `webrtc.js`, `ui.js`, `i18n.js`, `logger.js`) with pinned `mqtt@5.16.1` (`docs/viewer/vendor/mqtt.min.js`) and `jsqr@1.4.0` (`docs/viewer/vendor/jsQR.js`) under strict CSP (`default-src 'self'; script-src 'self'; worker-src 'self' blob:; ...`).
-* **WebCrypto E2EE Parity (`crypto.js`, `signaling.js`):**
-  * Generates EC P-256 identity keypairs once, persists non-extractable `ECDSA` + `ECDH` `CryptoKey` handles in `IndexedDB` (`cammonitor_web_db`), and scrubs `#pair=...` immediately via `history.replaceState`.
-  * Implements custom HKDF-Expand-only (`HMAC-SHA256` with raw secret as PRK when salt is empty) matching `CryptoUtils.hkdfSha256()`, AES-256-GCM split-tag envelopes, ASN.1 DER $\leftrightarrow$ IEEE P1363 ECDSA signature conversion, $\pm 120\text{s}$ replay window, nonce rollback on auth/decrypt failure, Offer monotonic timestamps, Proof-of-Possession verification, and public key immutability guard.
-* **Signaling & WebRTC Parity (`signaling.js`, `webrtc.js`, `sw.js`):**
-  * Connects via MQTT over WSS (`wss://broker.hivemq.com:8884/mqtt`, MQTT v3.1.1, `timerVariant: "native"` to prevent `mqtt.js` `worker-timers` cross-realm `performance.timeOrigin` drift after mobile sleep/Doze, honoring allowlisted `PairingPayload.broker`), validating actual socket health (`connected`, `!disconnecting`, WebSocket `OPEN`), cancelling/settling in-flight `connectPromise` cleanly on `stopListening()` / `forceReconnect()` to prevent promise deadlocks, enforcing a 5s QoS-1 publish timeout with automatic reconnect+retry on zombie sockets, and refreshing MQTT on `visibilitychange` / `pageshow` after background freezes (>10s hidden).
-  * Configures Unified Plan transceivers (`video recvonly`, `audio sendrecv` without upfront mic capture, and `createDataChannel("control", { ordered: true })` before `createOffer()`), handles both local and PA-created DataChannels, buffers/deduplicates trickle ICE candidates (dropping loopback, unspecified, and RFC1918/CGNAT/link-local candidates when Chrome LNA is ungranted), renders 4-step progress telemetry (`CAMERA_WAKING` extending Offer retry to 8s, 15s `CameraTimeout` + 10s auto-retry, 12s post-`ANSWER` ICE watchdog with one-shot auto-retry, duplicate/split-brain `ANSWER` resync, 3s disconnect auto-reconnect, `REJECT`), auto-falls back to muted `<video>` playback if unmuted autoplay is blocked, supports 90° rotation + Fit/Fill (double-tap), Screen Wake Lock, Touch/Spacebar PTT (`replaceTrack` with `pointercancel` safety and audio ducking), iOS PWA Home Screen banner, 4-locale i18n, and an in-app diagnostic log drawer.
-  * Service Worker (`docs/viewer/sw.js`) uses **network-first** (with cache fallback) for HTML, CSS, and `src/*.js` to prevent HTML/JS version skew across deploys, keeping cache-first for version-pinned `vendor/*` and `icons/*`.
-  * Android PA (`CameraMonitorService.kt` + `WebRtcManager.kt`) deduplicates identical retransmitted Offers per viewer (`OfferDeduplicationTracker`: ignores while Answer #1 is in flight, re-sends cached Answer + local ICE if ready) and guards `PeerConnection.Observer` callbacks with per-peer generation counters so disposed old connections cannot overwrite a replacement connection's state.
+* **Hosting, Hardened CSP, SRI & Referrer Policy:** Served statically from `main / docs` on GitHub Pages at `https://samlu.github.io/CamMonitor/viewer/` (with `docs/.nojekyll`, `<meta name="referrer" content="no-referrer">` on both `docs/index.html` and `docs/viewer/index.html`).
+  * **Strict CSP (Zero `'unsafe-inline'`):** `default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; script-src 'self'; worker-src 'self' blob:; style-src 'self'; img-src 'self' data: blob:; connect-src wss://broker.hivemq.com:8884 wss://broker.emqx.io:8884; media-src 'self' mediastream: blob:;`.
+  * **Zero-Build ES Modules & SRI-Pinned Vendor Scripts:** Uses vendored `mqtt@5.16.1` (`./vendor/mqtt.min.js?v=5.16.1`) and `jsqr@1.4.0` (`./vendor/jsQR.js?v=1.4.0`) protected with SHA-384 Subresource Integrity (`integrity="sha384-..." crossorigin="anonymous"`) and matched in Service Worker `CACHE_NAME = "cammonitor-viewer-v7"`.
+* **WebCrypto Protocol v2 Parity & Fail-Closed Storage (`crypto.js`, `storage.js`, `signaling.js`):**
+  * Generates non-extractable EC P-256 `ECDSA` + `ECDH` `CryptoKey` handles stored in `IndexedDB` (`cammonitor_web_db`, `DB_VERSION = 2`). Upgrading from v1 wipes legacy `identity` and `paired_cameras` while keeping `settings`. If structured-cloning `CryptoKey` fails (`DataCloneError`), storage fails closed to ephemeral in-memory storage (`isEphemeral() === true`, surfacing `#ephemeral-storage-banner`) and **never** writes raw PKCS#8 keys to IndexedDB.
+  * Maintains an in-memory `camerasCache` `Map` for $O(1)$ paired lookup and evicts cached peer keys on `deleteCamera()`.
+  * Uses native WebCrypto RFC 5869 `HKDF-SHA256`, directional ECDH keys, `pairMailboxKey`, daily-rotating opaque topics (`dayBucket - 1..+1` + 15-minute rollover timer), zero-UUID v2 envelopes, AES-GCM-before-ECDSA with canonical AAD, `pkHash` verification on `PAIR_CONFIRM`, fail-closed `2,000` nonce cap, `64 KB` / `16 KB` payload caps, and `createPeerRateLimiter()`.
+  * `resolveBrokerUrl()` always returns a canonical allowlisted `wss://` URL (never echoing user-supplied ports/paths/userinfo) and supports automatic dual-broker failover (`resolveBrokerOrder` / `getAlternateBrokerUrl`).
+* **Signaling, WebRTC & DOM Hardening (`webrtc.js`, `app.js`, `sw.js`):**
+  * Enforces per-attempt `sid`, caps remote/local ICE candidates at `200`, caps DataChannel payloads at `4 KB` with numeric/enum bounds validation, escapes `'` (`&#39;`) in `escapeHtml()`, and renders diagnostic logs exclusively via safe DOM `textContent`.
+  * Service Worker (`docs/viewer/sw.js`, `cammonitor-viewer-v7`) uses **network-first** for HTML/CSS/`src/*.js` and **cache-first** for version-pinned `vendor/*` and `icons/*`.
 * **Automated Verification Suites:**
-  * `node --test docs/viewer/test/*.test.js` (`config.test.js`, `crypto.test.js`, `signaling.test.js`, `pairing.test.js`, `webrtc.test.js`, `ui-i18n.test.js`).
-  * `WebViewerCryptoInteropTest.kt` + `docs/viewer/test/interop-bridge.mjs` verifying bidirectional JVM `CryptoUtils` $\leftrightarrow$ Node.js WebCrypto compatibility, plus `AppConfigParityTest.kt`, `OfferDeduplicationTest.kt`, `PairingUrlTest.kt`, and `QrUtilsTest.kt`.
+  * `node --test docs/viewer/test/*.test.js` (`config.test.js`, `crypto.test.js`, `pairing.test.js`, `signaling.test.js`, `storage.test.js`, `ui-i18n.test.js`, `webrtc.test.js` — 45 tests).
+  * `.\gradlew.bat testDebugUnitTest` (195 JVM tests across 33 suites, including bidirectional Protocol v2 `WebViewerCryptoInteropTest` ↔ `interop-bridge.mjs` and 4-locale `LocaleResourcesTest`).
 
 
 

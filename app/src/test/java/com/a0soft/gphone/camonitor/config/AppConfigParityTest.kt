@@ -67,7 +67,6 @@ class AppConfigParityTest {
         // Signaling
         val signaling = cfg.getJSONObject("signaling")
         assertEquals(signaling.getString("topicPrefix"), AppConfig.SIGNALING_TOPIC_PREFIX)
-        assertEquals(signaling.getString("topicPrefix"), MqttSignalingClient.TOPIC_PREFIX)
         assertEquals(signaling.getInt("keepAliveSec"), AppConfig.SIGNALING_KEEP_ALIVE_SEC)
         assertEquals(signaling.getLong("maxReconnectBackoffMs"), AppConfig.SIGNALING_MAX_RECONNECT_BACKOFF_MS)
 
