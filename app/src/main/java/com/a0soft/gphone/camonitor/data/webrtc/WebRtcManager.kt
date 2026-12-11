@@ -20,6 +20,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.webrtc.*
 import java.nio.ByteBuffer
 
+data class PeerConnectionStateEvent(
+    val peerId: String?,
+    val generation: Long,
+    val state: PeerConnection.PeerConnectionState
+)
+
 class WebRtcManager(private val context: Context) {
     private val tag = "WebRtcManager"
 
@@ -53,6 +59,11 @@ class WebRtcManager(private val context: Context) {
 
     private val _connectionState = MutableStateFlow(PeerConnection.PeerConnectionState.NEW)
     val connectionState: StateFlow<PeerConnection.PeerConnectionState> = _connectionState.asStateFlow()
+
+    private val _peerConnectionState = MutableStateFlow(
+        PeerConnectionStateEvent(null, 0L, PeerConnection.PeerConnectionState.NEW)
+    )
+    val peerConnectionState: StateFlow<PeerConnectionStateEvent> = _peerConnectionState.asStateFlow()
 
     private val _activeViewersCount = MutableStateFlow(0)
     val activeViewersCount: StateFlow<Int> = _activeViewersCount.asStateFlow()
@@ -473,6 +484,7 @@ class WebRtcManager(private val context: Context) {
                 AppLogger.i(tag, "ConnectionChange for $peerId: $newState")
                 peerConnectionStates[peerId] = newState
                 _connectionState.value = newState
+                _peerConnectionState.value = PeerConnectionStateEvent(peerId, pcGen, newState)
                 if (newState == PeerConnection.PeerConnectionState.DISCONNECTED ||
                     newState == PeerConnection.PeerConnectionState.FAILED ||
                     newState == PeerConnection.PeerConnectionState.CLOSED
@@ -551,6 +563,8 @@ class WebRtcManager(private val context: Context) {
 
             peerConnections[peerId] = pc
             peerConnectionStates[peerId] = PeerConnection.PeerConnectionState.NEW
+            _connectionState.value = PeerConnection.PeerConnectionState.NEW
+            _peerConnectionState.value = PeerConnectionStateEvent(peerId, pcGen, PeerConnection.PeerConnectionState.NEW)
             updateActiveViewersCount()
         }
 
@@ -870,6 +884,8 @@ class WebRtcManager(private val context: Context) {
 
     fun getPeerConnectionState(peerId: String): PeerConnection.PeerConnectionState? = peerConnectionStates[peerId]
 
+    fun getPeerConnectionGeneration(peerId: String): Long = peerConnectionGenerations[peerId] ?: 0L
+
     fun closePeer(peerId: String, keepPendingCandidates: Boolean = false) {
         peerConnectionGenerations.merge(peerId, 1L, Long::plus)
         peerConnectionStates.remove(peerId)
@@ -903,6 +919,10 @@ class WebRtcManager(private val context: Context) {
         }
         remoteAudioTracks.remove(peerId)
         remoteAudioTrack = remoteAudioTracks.values.firstOrNull()
+        if (_peerConnectionState.value.peerId == peerId || peerConnections.isEmpty()) {
+            _connectionState.value = PeerConnection.PeerConnectionState.NEW
+            _peerConnectionState.value = PeerConnectionStateEvent(null, 0L, PeerConnection.PeerConnectionState.NEW)
+        }
         updateActiveViewersCount()
         AppLogger.i(tag, "Closed WebRTC connection with $peerId")
     }
@@ -910,6 +930,9 @@ class WebRtcManager(private val context: Context) {
     fun closeAll() {
         peerConnections.keys.forEach { peerConnectionGenerations.merge(it, 1L, Long::plus) }
         peerConnectionStates.clear()
+        _connectionState.value = PeerConnection.PeerConnectionState.NEW
+        _peerConnectionState.value = PeerConnectionStateEvent(null, 0L, PeerConnection.PeerConnectionState.NEW)
+        _remoteStreamFps.value = AppConfig.VIDEO_TARGET_FPS
         remoteDescriptionSetPeers.clear()
         activePttPeers.clear()
         _isPttReceiving.value = false

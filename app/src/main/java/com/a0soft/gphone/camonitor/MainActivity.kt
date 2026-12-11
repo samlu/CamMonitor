@@ -323,7 +323,9 @@ class MainActivity : ComponentActivity() {
                     val stopIntent = Intent(this@MainActivity, CameraMonitorService::class.java)
                     stopService(stopIntent)
                 } else if (popped == AppScreen.VIEWER_MODE) {
-                    CamMonitorApp.instance.webRtcManager.closeAll()
+                    if (!CameraMonitorService.isRunning) {
+                        CamMonitorApp.instance.webRtcManager.closeAll()
+                    }
                 }
             } else {
                 finish()
@@ -407,10 +409,12 @@ class MainActivity : ComponentActivity() {
                 )
             }
             AppScreen.VIEWER_MODE -> {
-                ViewerModeScreen(
-                    selectedDeviceId = selectedCameraDeviceId,
-                    onExitViewerMode = { navigateBack() }
-                )
+                key(selectedCameraDeviceId) {
+                    ViewerModeScreen(
+                        selectedDeviceId = selectedCameraDeviceId,
+                        onExitViewerMode = { navigateBack() }
+                    )
+                }
             }
             AppScreen.MANAGE_DEVICES -> {
                 ManageDevicesScreen(

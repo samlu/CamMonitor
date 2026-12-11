@@ -83,14 +83,14 @@ fun ViewerPairingScreen(
             isDisposed = true
             securityRepo.clearPairingContext()
             val keepConnected = isPairingSuccessful || CameraMonitorService.isRunning
-            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                try {
-                    if (keepConnected) {
+            if (keepConnected) {
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    try {
                         signalingClient.refreshSubscriptions()
-                    } else {
-                        signalingClient.stopListening()
-                    }
-                } catch (_: Exception) {}
+                    } catch (_: Exception) {}
+                }
+            } else {
+                signalingClient.stopListeningAsync()
             }
             try {
                 cameraControl?.enableTorch(false)

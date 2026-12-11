@@ -33,7 +33,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -53,10 +55,50 @@ import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 import kotlin.coroutines.resume
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
+
+/**
+ * Thread-safe lifecycle epoch gate preventing a delayed stopListening() from tearing down
+ * a newer startListening()/forceReconnect() session (e.g. rapid Back -> switch camera).
+ */
+internal class SignalingLifecycleGate {
+    private val lock = Any()
+
+    @Volatile
+    var isListeningWanted: Boolean = false
+        private set
+
+    private var epoch: Long = 0L
+
+    fun currentEpoch(): Long = synchronized(lock) { epoch }
+
+    fun beginStart(forceNewEpoch: Boolean = false): Long = synchronized(lock) {
+        val wasWanted = isListeningWanted
+        isListeningWanted = true
+        if (!wasWanted || forceNewEpoch) {
+            epoch += 1L
+        }
+        epoch
+    }
+
+    fun beginStop(): Long = synchronized(lock) {
+        isListeningWanted = false
+        epoch += 1L
+        epoch
+    }
+
+    fun isStartStillActive(expectedEpoch: Long): Boolean = synchronized(lock) {
+        isListeningWanted && epoch == expectedEpoch
+    }
+
+    fun shouldExecuteDisconnect(stopEpoch: Long): Boolean = synchronized(lock) {
+        !isListeningWanted && epoch == stopEpoch
+    }
+}
 
 interface SignalingClient {
     val incomingMessages: SharedFlow<Pair<String, SignalingMessage>>
@@ -67,6 +109,7 @@ interface SignalingClient {
     suspend fun forceReconnect(preferredBrokerHost: String? = null): Boolean
     suspend fun refreshSubscriptions()
     suspend fun stopListening()
+    fun stopListeningAsync() {}
     fun close() {}
 
     suspend fun sendPairedMessage(recipient: PairedDevice, message: SignalingMessage): Boolean
@@ -113,7 +156,9 @@ class MqttSignalingClient(
 
     private var activeClient: Mqtt3AsyncClient? = null
     private var clientGeneration: Long = 0L
-    private var isListeningWanted: Boolean = false
+    private val lifecycleGate = SignalingLifecycleGate()
+    private val isListeningWanted: Boolean get() = lifecycleGate.isListeningWanted
+    private val inFlightConnectJob = AtomicReference<Job?>(null)
     private var preferredBrokerHost: String? = null
     private var reconnectJob: Job? = null
     private var rolloverJob: Job? = null
@@ -219,40 +264,39 @@ class MqttSignalingClient(
     }
 
     override suspend fun startListening(preferredBrokerHost: String?): Boolean {
-        isListeningWanted = true
         val normalizedPreferred = preferredBrokerHost?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         val brokerChanged = normalizedPreferred != null &&
             !normalizedPreferred.equals(_activeBrokerHostFlow.value, ignoreCase = true)
         if (normalizedPreferred != null) {
             this.preferredBrokerHost = normalizedPreferred
         }
-
-        if (!brokerChanged && _isConnectedFlow.value && activeClient?.state?.isConnected == true) {
-            refreshSubscriptions()
-            return true
+        val myEpoch = lifecycleGate.beginStart(forceNewEpoch = brokerChanged)
+        if (brokerChanged) {
+            inFlightConnectJob.getAndSet(null)?.cancel()
         }
 
-        val success = connectWithRetry(forceNew = brokerChanged)
-        if (!success) {
+        val success = connectWithRetry(forceNew = brokerChanged, expectedEpoch = myEpoch)
+        if (!success && lifecycleGate.isStartStillActive(myEpoch)) {
             triggerReconnectLoop()
-        } else {
+        } else if (success && lifecycleGate.isStartStillActive(myEpoch)) {
             ensureRolloverWatcher()
         }
         return success
     }
 
     override suspend fun forceReconnect(preferredBrokerHost: String?): Boolean {
-        isListeningWanted = true
         val normalizedPreferred = preferredBrokerHost?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         if (normalizedPreferred != null) {
             this.preferredBrokerHost = normalizedPreferred
         }
+        val myEpoch = lifecycleGate.beginStart(forceNewEpoch = true)
         reconnectJob?.cancel()
         reconnectJob = null
-        val success = connectWithRetry(forceNew = true)
-        if (!success) {
+        inFlightConnectJob.getAndSet(null)?.cancel()
+        val success = connectWithRetry(forceNew = true, expectedEpoch = myEpoch)
+        if (!success && lifecycleGate.isStartStillActive(myEpoch)) {
             triggerReconnectLoop()
-        } else {
+        } else if (success && lifecycleGate.isStartStillActive(myEpoch)) {
             ensureRolloverWatcher()
         }
         return success
@@ -301,8 +345,11 @@ class MqttSignalingClient(
             }
         }
 
-    private suspend fun connectWithRetry(forceNew: Boolean = false): Boolean = connectMutex.withLock {
-        if (!isListeningWanted) return@withLock false
+    private suspend fun connectWithRetry(
+        forceNew: Boolean = false,
+        expectedEpoch: Long = lifecycleGate.currentEpoch()
+    ): Boolean = connectMutex.withLock {
+        if (!lifecycleGate.isStartStillActive(expectedEpoch)) return@withLock false
         val currentClient = activeClient
         if (!forceNew && _isConnectedFlow.value && currentClient != null && currentClient.state.isConnected) {
             syncSubscriptions(currentClient, clientGeneration)
@@ -319,29 +366,45 @@ class MqttSignalingClient(
         val brokers = resolveBrokerOrder(preferredBrokerHost)
 
         for (broker in brokers) {
-            if (!isListeningWanted) return@withLock false
+            if (!lifecycleGate.isStartStillActive(expectedEpoch)) return@withLock false
             val canonicalHost = broker.host
             val port = broker.tlsPort
             val candidates = resolveSocketCandidates(canonicalHost, port)
             AppLogger.i(tag, "Attempting TLS connection to $canonicalHost:$port (${candidates.size} candidates, gen=$currentGen)...")
 
             for (socketAddr in candidates) {
-                if (!isListeningWanted) return@withLock false
+                if (!lifecycleGate.isStartStillActive(expectedEpoch)) return@withLock false
+                val attemptJob = Job(currentCoroutineContext()[Job])
+                inFlightConnectJob.set(attemptJob)
                 val success = try {
-                    withTimeoutOrNull(8000.milliseconds) {
-                        attemptConnect(
-                            socketAddress = socketAddr,
-                            expectedHost = canonicalHost,
-                            generation = currentGen
-                        )
-                    } ?: false
+                    withContext(attemptJob) {
+                        withTimeoutOrNull(8000.milliseconds) {
+                            attemptConnect(
+                                socketAddress = socketAddr,
+                                expectedHost = canonicalHost,
+                                generation = currentGen,
+                                expectedEpoch = expectedEpoch
+                            )
+                        } ?: false
+                    }
                 } catch (e: CancellationException) {
-                    throw e
+                    currentCoroutineContext().ensureActive()
+                    AppLogger.d(tag, "Aborted superseded TLS connect attempt for $canonicalHost (gen=$currentGen)")
+                    false
                 } catch (e: Exception) {
                     AppLogger.w(tag, "TLS connection error for $canonicalHost ($socketAddr): ${e.message}")
                     false
+                } finally {
+                    inFlightConnectJob.compareAndSet(attemptJob, null)
+                    attemptJob.cancel()
                 }
                 if (success) {
+                    if (!lifecycleGate.isStartStillActive(expectedEpoch)) {
+                        try { activeClient?.disconnect() } catch (_: Exception) {}
+                        activeClient = null
+                        _isConnectedFlow.value = false
+                        return@withLock false
+                    }
                     AppLogger.i(tag, "Connected via TLS to $canonicalHost:$port (gen=$currentGen)")
                     _activeBrokerHostFlow.value = canonicalHost
                     _isConnectedFlow.value = true
@@ -359,7 +422,8 @@ class MqttSignalingClient(
     private suspend fun attemptConnect(
         socketAddress: InetSocketAddress,
         expectedHost: String,
-        generation: Long
+        generation: Long,
+        expectedEpoch: Long
     ): Boolean {
         val connectedClient = suspendCancellableCoroutine<Mqtt3AsyncClient?> { continuation ->
             val clientId = CryptoUtils.generateOpaqueClientId()
@@ -425,7 +489,7 @@ class MqttSignalingClient(
             }
         } ?: return false
 
-        if (generation != clientGeneration || !isListeningWanted) {
+        if (generation != clientGeneration || !lifecycleGate.isStartStillActive(expectedEpoch)) {
             try { connectedClient.disconnect() } catch (_: Exception) {}
             return false
         }
@@ -558,16 +622,17 @@ class MqttSignalingClient(
         }
 
     private fun triggerReconnectLoop() {
-        if (!isListeningWanted) return
+        val expectedEpoch = lifecycleGate.currentEpoch()
+        if (!lifecycleGate.isStartStillActive(expectedEpoch)) return
         if (reconnectJob?.isActive == true) return
         reconnectJob = scope.launch {
             var delayMs = 2000L
-            while (isActive && isListeningWanted && !_isConnectedFlow.value) {
+            while (isActive && lifecycleGate.isStartStillActive(expectedEpoch) && !_isConnectedFlow.value) {
                 AppLogger.i(tag, "Scheduled reconnect in ${delayMs}ms...")
                 delay(delayMs.milliseconds)
-                if (!isActive || !isListeningWanted || _isConnectedFlow.value) break
+                if (!isActive || !lifecycleGate.isStartStillActive(expectedEpoch) || _isConnectedFlow.value) break
 
-                val success = connectWithRetry()
+                val success = connectWithRetry(expectedEpoch = expectedEpoch)
                 if (success) {
                     AppLogger.i(tag, "Reconnection successfully restored signaling on ${_activeBrokerHostFlow.value}")
                     ensureRolloverWatcher()
@@ -803,13 +868,25 @@ class MqttSignalingClient(
         return publishEnvelope(targetTopic, envelope, "PairConfirm")
     }
 
-    override suspend fun stopListening() {
-        isListeningWanted = false
+    private fun beginStopInternal(): Long {
+        val stopEpoch = lifecycleGate.beginStop()
         reconnectJob?.cancel()
         reconnectJob = null
         rolloverJob?.cancel()
         rolloverJob = null
+        inFlightConnectJob.getAndSet(null)?.cancel()
+        return stopEpoch
+    }
+
+    private suspend fun disconnectIfEpochCurrent(stopEpoch: Long) {
         connectMutex.withLock {
+            if (!lifecycleGate.shouldExecuteDisconnect(stopEpoch)) {
+                AppLogger.d(
+                    tag,
+                    "Skipping stale MQTT disconnect (stopEpoch=$stopEpoch, current=${lifecycleGate.currentEpoch()}, wanted=$isListeningWanted)"
+                )
+                return@withLock
+            }
             try {
                 activeClient?.disconnect()
                 activeClient = null
@@ -823,12 +900,20 @@ class MqttSignalingClient(
         }
     }
 
+    override suspend fun stopListening() {
+        val stopEpoch = beginStopInternal()
+        disconnectIfEpochCurrent(stopEpoch)
+    }
+
+    override fun stopListeningAsync() {
+        val stopEpoch = beginStopInternal()
+        scope.launch {
+            disconnectIfEpochCurrent(stopEpoch)
+        }
+    }
+
     override fun close() {
-        isListeningWanted = false
-        reconnectJob?.cancel()
-        reconnectJob = null
-        rolloverJob?.cancel()
-        rolloverJob = null
+        beginStopInternal()
         networkCallback?.let { cb ->
             runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
         }

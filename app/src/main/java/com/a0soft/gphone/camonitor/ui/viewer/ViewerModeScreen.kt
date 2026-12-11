@@ -231,8 +231,10 @@ fun ViewerModeScreen(
 
     var surfaceRenderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
     var isUserExited by remember { mutableStateOf(false) }
+    var activePeerGeneration by remember(targetCamera?.deviceId) { mutableLongStateOf(0L) }
 
     fun cleanupViewerResources() {
+        activePeerGeneration = 0L
         webRtcManager.stopViewerAudioCapture()
         AudioRoutingManager.restoreNormalMode(context)
         if (CameraMonitorService.isRunning) {
@@ -240,15 +242,16 @@ fun ViewerModeScreen(
         } else {
             webRtcManager.closeAll()
         }
-        val keepConnected = CameraMonitorService.isRunning
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            try {
-                if (keepConnected) {
+        if (CameraMonitorService.isRunning) {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                try {
                     signalingClient.refreshSubscriptions()
-                } else {
-                    signalingClient.stopListening()
-                }
-            } catch (_: Exception) {}
+                } catch (_: Exception) {}
+            }
+        } else {
+            // Bump signaling epoch synchronously on Main thread BEFORE navigating away so a
+            // rapid Back -> switch camera cannot have this old stop kill the next camera's MQTT.
+            signalingClient.stopListeningAsync()
         }
     }
 
@@ -296,12 +299,14 @@ fun ViewerModeScreen(
         }
         if (isUserExited) return@LaunchedEffect
 
+        activePeerGeneration = 0L
         webRtcManager.closePeer(targetCamera.deviceId)
         surfaceRenderer?.let { webRtcManager.attachRemoteRenderer(it) }
         val startTime = System.currentTimeMillis()
         connectStartTimeMs = startTime
         stepStartTimeMs = startTime
         hasRenderedFirstFrame = false
+        hasSymmetricNatError = false
         connectionState = ViewerConnectionState.Connecting
         connectionProgress = ViewerConnectionProgress(
             currentStep = ViewerConnectionStep.CONNECTING_NETWORK,
@@ -311,10 +316,21 @@ fun ViewerModeScreen(
         val attemptSid = CryptoUtils.generateSessionId()
         val brokerToUse = preferredBrokerOverride ?: targetCamera.broker
         AppLogger.i("ViewerMode", "Starting WebRTC connection to camera: ${targetCamera.name} (${targetCamera.deviceId}) (trigger=$reconnectTrigger, sid=$attemptSid, broker=${brokerToUse ?: "default"})")
-        val isMqttListening = if (preferredBrokerOverride != null) {
+        var isMqttListening = if (preferredBrokerOverride != null) {
             signalingClient.forceReconnect(brokerToUse)
         } else {
             signalingClient.startListening(brokerToUse)
+        }
+        if (!isMqttListening && !isUserExited) {
+            AppLogger.w("ViewerMode", "Initial startListening failed for ${targetCamera.name}; retrying once with forceReconnect")
+            isMqttListening = signalingClient.forceReconnect(brokerToUse)
+        }
+        if (!isMqttListening) {
+            if (!isUserExited) {
+                AppLogger.e("ViewerMode", "Signaling connection failed for ${targetCamera.name}; waiting for reconnect")
+                connectionState = ViewerConnectionState.Disconnected
+            }
+            return@LaunchedEffect
         }
         val afterMqttTime = System.currentTimeMillis()
         val step1Dur = (afterMqttTime - stepStartTimeMs).coerceAtLeast(50L)
@@ -345,6 +361,7 @@ fun ViewerModeScreen(
             connectionState = ViewerConnectionState.InitFailed
             return@LaunchedEffect
         }
+        activePeerGeneration = webRtcManager.getPeerConnectionGeneration(targetCamera.deviceId)
 
         // Explicit Unified Plan transceivers: Video (mid=0, RECV_ONLY), Audio (mid=1, SEND_RECV)
         pc.addTransceiver(
@@ -477,6 +494,10 @@ fun ViewerModeScreen(
                     }
                     is SignalingMessage.Answer -> {
                         if (msg.sid != attemptSid) return@collect
+                        if (isRemoteDescriptionSet.get()) {
+                            AppLogger.d("ViewerMode", "Ignoring duplicate Answer for active attempt (sid=$attemptSid)")
+                            return@collect
+                        }
                         val now = System.currentTimeMillis()
                         val elapsed = now - startTime
                         val step2Dur = (now - stepStartTimeMs).coerceAtLeast(50L)
@@ -561,9 +582,11 @@ fun ViewerModeScreen(
         }
     }
 
-    // Observe DataChannel commands from PA (e.g. RENAME, BATTERY)
-    LaunchedEffect(Unit) {
+    // Observe DataChannel commands strictly from the active target camera
+    LaunchedEffect(targetCamera?.deviceId) {
+        val expectedPeerId = targetCamera?.deviceId ?: return@LaunchedEffect
         webRtcManager.dataChannelCommands.collect { (peerId, cmd) ->
+            if (peerId != expectedPeerId) return@collect
             when (cmd) {
                 is ControlCommand.Rename -> {
                     val sanitized = sanitizeDeviceName(cmd.name).ifEmpty { cameraName }
@@ -612,10 +635,18 @@ fun ViewerModeScreen(
         }
     }
 
-    // Observe WebRTC connection state
-    LaunchedEffect(Unit) {
-        webRtcManager.connectionState.collect { state ->
-            AppLogger.i("ViewerMode", "WebRTC PeerConnectionState changed to: $state")
+    // Observe WebRTC connection state strictly scoped to the active camera and PeerConnection generation
+    LaunchedEffect(targetCamera?.deviceId) {
+        val expectedPeerId = targetCamera?.deviceId ?: return@LaunchedEffect
+        webRtcManager.peerConnectionState.collect { event ->
+            if (event.peerId != expectedPeerId ||
+                event.generation == 0L ||
+                event.generation != activePeerGeneration
+            ) {
+                return@collect
+            }
+            val state = event.state
+            AppLogger.i("ViewerMode", "WebRTC PeerConnectionState changed for $expectedPeerId (gen=${event.generation}): $state")
             when (state) {
                 PeerConnection.PeerConnectionState.CONNECTED -> {
                     val now = System.currentTimeMillis()

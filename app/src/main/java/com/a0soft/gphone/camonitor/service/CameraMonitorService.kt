@@ -811,11 +811,7 @@ class CameraMonitorService : Service() {
         }
         releaseWifiLock()
         wifiLock = null
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                CamMonitorApp.instance.signalingClient.stopListening()
-            } catch (_: Exception) {}
-        }
+        CamMonitorApp.instance.signalingClient.stopListeningAsync()
         // Tells the next boot this run ended on purpose. Without a marker the
         // logger reports "previous session did not end normally", which is how a
         // silent kill gets mistaken for a crash.

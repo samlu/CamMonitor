@@ -2,6 +2,8 @@ package com.a0soft.gphone.camonitor.signaling
 
 import com.a0soft.gphone.camonitor.data.model.SignalingMessage
 import com.a0soft.gphone.camonitor.data.signaling.MqttSignalingClient
+import com.a0soft.gphone.camonitor.data.signaling.SignalingLifecycleGate
+import com.a0soft.gphone.camonitor.data.webrtc.PeerConnectionStateEvent
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -12,6 +14,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.webrtc.PeerConnection
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SignalingStateTest {
@@ -132,5 +135,77 @@ class SignalingStateTest {
         assertEquals("broker.hivemq.com", sockAddr.hostString)
         assertEquals("35.158.127.156", sockAddr.address.hostAddress)
         assertEquals(8883, sockAddr.port)
+    }
+
+    @Test
+    fun testLifecycleGatePreventsDelayedStopFromKillingNextCameraStart() {
+        val gate = SignalingLifecycleGate()
+
+        // 1. User opens camera 1F
+        val cam1StartEpoch = gate.beginStart()
+        assertTrue(gate.isListeningWanted)
+        assertTrue(gate.isStartStillActive(cam1StartEpoch))
+
+        // 2. Concurrent ICE publish calls startListening on same broker -> must NOT churn epoch
+        val concurrentEpoch = gate.beginStart(forceNewEpoch = false)
+        assertEquals(cam1StartEpoch, concurrentEpoch)
+
+        // 3. User taps BACK on 1F -> stopListeningAsync() bumps epoch synchronously
+        val cam1StopEpoch = gate.beginStop()
+        assertFalse(gate.isListeningWanted)
+        assertFalse("1F in-flight connect must be invalidated by stop", gate.isStartStillActive(cam1StartEpoch))
+        assertTrue("Disconnect should execute while no newer start exists", gate.shouldExecuteDisconnect(cam1StopEpoch))
+
+        // 4. User immediately taps 4F BEFORE 1F's async disconnect acquires connectMutex
+        val cam4StartEpoch = gate.beginStart()
+        assertTrue(gate.isListeningWanted)
+        assertTrue(gate.isStartStillActive(cam4StartEpoch))
+        assertFalse(
+            "1F's delayed stopListeningAsync must NOT disconnect 4F's session",
+            gate.shouldExecuteDisconnect(cam1StopEpoch)
+        )
+
+        // 5. Broker switch / forceReconnect advances epoch and invalidates previous start
+        val reconnectEpoch = gate.beginStart(forceNewEpoch = true)
+        assertFalse(gate.isStartStillActive(cam4StartEpoch))
+        assertTrue(gate.isStartStillActive(reconnectEpoch))
+    }
+
+    @Test
+    fun testPeerConnectionStateEventIsolatesPreviousCameraAndOldGenerations() {
+        fun shouldAcceptEvent(
+            event: PeerConnectionStateEvent,
+            expectedPeerId: String,
+            activeGeneration: Long
+        ): Boolean =
+            event.peerId == expectedPeerId &&
+                event.generation != 0L &&
+                event.generation == activeGeneration
+
+        val staleCam1Failed = PeerConnectionStateEvent(
+            peerId = "cam-1f",
+            generation = 1L,
+            state = PeerConnection.PeerConnectionState.FAILED
+        )
+        val resetState = PeerConnectionStateEvent(
+            peerId = null,
+            generation = 0L,
+            state = PeerConnection.PeerConnectionState.NEW
+        )
+        val staleCam4OldGen = PeerConnectionStateEvent(
+            peerId = "cam-4f",
+            generation = 1L,
+            state = PeerConnection.PeerConnectionState.DISCONNECTED
+        )
+        val currentCam4Connected = PeerConnectionStateEvent(
+            peerId = "cam-4f",
+            generation = 2L,
+            state = PeerConnection.PeerConnectionState.CONNECTED
+        )
+
+        assertFalse(shouldAcceptEvent(staleCam1Failed, "cam-4f", 2L))
+        assertFalse(shouldAcceptEvent(resetState, "cam-4f", 0L))
+        assertFalse(shouldAcceptEvent(staleCam4OldGen, "cam-4f", 2L))
+        assertTrue(shouldAcceptEvent(currentCam4Connected, "cam-4f", 2L))
     }
 }
