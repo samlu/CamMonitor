@@ -59,6 +59,10 @@ export function detectIosSafariBanner(
   return isIos && !isStandalone;
 }
 
+export function detectAndroidBrowser(userAgent = globalThis.navigator?.userAgent || "") {
+  return /Android/i.test(String(userAgent));
+}
+
 /**
  * Computes exact CSS box dimensions + transform for 0/90/180/270 rotation in Fit or Fill mode
  * without clipping in Fit mode or leaving unwanted gaps in Fill mode.

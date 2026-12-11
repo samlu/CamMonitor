@@ -9,6 +9,7 @@ import {
 } from "../src/i18n.js";
 import {
   computeRotatedVideoLayout,
+  detectAndroidBrowser,
   detectDefaultViewerName,
   detectIosSafariBanner,
   formatBatteryBadge,
@@ -122,6 +123,11 @@ test("device name detection, sanitization, iOS PWA banner, battery, and relative
   assert.equal(detectIosSafariBanner("iPhone", "iPhone", 5, false), true);
   assert.equal(detectIosSafariBanner("iPhone", "iPhone", 5, true), false);
   assert.equal(detectIosSafariBanner("Android", "Linux", 5, false), false);
+  assert.equal(
+    detectAndroidBrowser("Mozilla/5.0 (Linux; Android 17; Pixel 8 Pro) Chrome/158.0.0.0 Mobile Safari/537.36"),
+    true
+  );
+  assert.equal(detectAndroidBrowser("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/158.0.0.0"), false);
 
   assert.equal(formatBatteryBadge(85, true), "85%⚡");
   assert.equal(formatBatteryBadge(42, false), "42%");

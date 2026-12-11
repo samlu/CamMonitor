@@ -11,6 +11,7 @@ import { createSignalingClient } from "./signaling.js";
 import { createIndexedDbStore, MAX_PAIRED_CAMERAS } from "./storage.js";
 import {
   computeRotatedVideoLayout,
+  detectAndroidBrowser,
   detectDefaultViewerName,
   detectIosSafariBanner,
   formatBatteryBadge,
@@ -255,10 +256,14 @@ function renderCenterOverlay() {
     const desc =
       st === "FAILED"
         ? viewerState.connExtra.reason === "LOCAL_NETWORK_BLOCKED"
-          ? t("viewer_lna_blocked_desc")
+          ? detectAndroidBrowser()
+            ? t("viewer_lna_android_desc")
+            : t("viewer_lna_blocked_desc")
           : viewerState.connExtra.reason === "SIGNALING_FAILED"
             ? t("viewer_signaling_failed_desc")
-            : t("viewer_symmetric_nat_desc")
+            : detectAndroidBrowser()
+              ? t("viewer_lna_android_desc")
+              : t("viewer_symmetric_nat_desc")
         : "";
     const actions = createEl("div", "modal-actions");
     actions.append(
