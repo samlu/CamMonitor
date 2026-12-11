@@ -30,7 +30,7 @@ docs/
     ├── styles.css
     ├── icons/
     ├── src/
-    └── vendor/
+    └── vendor/          # Vendored mqtt.min.js & jsQR.js (pinned via SRI hashes + VERSIONS.txt)
 ```
 
 If you forked `samlu/CamMonitor`, `docs/` is already present on `main`.
@@ -122,8 +122,8 @@ Both Android PA and the Web Viewer read brokers and ICE servers from **`cammonit
 2. Run `node scripts/sync-web-config.mjs` — this updates both `docs/viewer/src/config.js` and the `connect-src` CSP directive in `docs/viewer/index.html` automatically.
 3. Rebuild Android (`.\gradlew.bat assembleDebug`).
 
-### Refreshing Cached Clients After Updates (Service Worker)
-Whenever you modify files under `docs/viewer/` (including after running `sync-web-config.mjs`), bump `CACHE_NAME` in `docs/viewer/sw.js` (e.g. `cammonitor-viewer-v4` → `cammonitor-viewer-v5`) before pushing so installed PWAs and mobile browsers purge stale cached assets.
+### Refreshing Cached Clients After Updates (Service Worker & Vendor SRI)
+Whenever you modify files under `docs/viewer/` (including after running `sync-web-config.mjs`), bump `CACHE_NAME` in `docs/viewer/sw.js` (e.g. `cammonitor-viewer-v9` → `cammonitor-viewer-v10`) before pushing so installed PWAs and mobile browsers purge stale cached assets. If you replace `docs/viewer/vendor/mqtt.min.js` or `jsQR.js`, also update the `?v=` query string, `integrity="sha384-..."` SRI hash in `docs/viewer/index.html`, `sw.js` precache URLs, and `docs/viewer/vendor/VERSIONS.txt` (enforced by `docs/viewer/test/config.test.js`).
 
 ---
 
@@ -132,20 +132,25 @@ Whenever you modify files under `docs/viewer/` (including after running `sync-we
 ### Serve Locally
 ```bash
 python -m http.server 8080 -d docs
+# Or with Node.js:
+npx --yes http-server docs -p 8080 -c-1
 ```
 Open `http://localhost:8080/viewer/`.
 
-> **Important:** WebCrypto (`crypto.subtle`) and `getUserMedia` require a **secure context**. `http://localhost` works, but accessing your dev machine over plain LAN IP (`http://192.168.x.x:8080`) will fail unless served over HTTPS.
+> **Important:** WebCrypto (`crypto.subtle`) and `getUserMedia` require a **secure context**. `http://localhost` works, but accessing your dev machine over plain LAN IP (`http://192.168.x.x:8080`) will fail unless served over HTTPS. To test a local server on an Android phone over ADB, forward the port so the phone can open `http://localhost:8080/viewer/`:
+> ```powershell
+> adb -s <DEVICE_ID> reverse tcp:8080 tcp:8080
+> ```
 
 ### Run Automated Tests
 ```powershell
 # 1. Verify Web Viewer config & CSP are in sync with cammonitor.config.json
 node scripts/sync-web-config.mjs --check
 
-# 2. Web Viewer unit, config parity & 4-locale i18n parity tests (32 tests)
+# 2. Web Viewer unit, config parity, SRI & 4-locale i18n parity tests (47 tests)
 node --test docs/viewer/test/*.test.js
 
-# 3. Android unit tests + AppConfig parity + live JVM <-> WebCrypto interop test (198 tests)
+# 3. Android unit tests + AppConfig parity + live JVM <-> WebCrypto interop test (202 tests)
 .\gradlew.bat testDebugUnitTest
 ```
 
@@ -168,3 +173,4 @@ curl -I https://<YOUR_USERNAME>.github.io/<YOUR_REPO>/viewer/vendor/mqtt.min.js
 | Mobile browser still shows an older UI after pushing | Bump `CACHE_NAME` in `docs/viewer/sw.js`, push, wait for Pages deploy, and refresh twice (or clear site data). |
 | iPhone Safari forgets paired cameras after 7 days | Safari evicts tab `IndexedDB` after 7 days of inactivity. Tap **Share → Add to Home Screen** and pair once inside the Home Screen PWA. |
 | Console logs CSP error on `blob:` worker | Keep `worker-src 'self' blob:;` in `docs/viewer/index.html` (used by `mqtt.min.js`'s keepalive timer worker). |
+| Same-Wi-Fi WebRTC fails / stalls in `CHECKING` (`lna=prompt`) | Chrome Local Network Access (LNA) is blocking LAN ICE candidates.<br>• **Android 17+ Chrome:** Enable **Android Settings → Apps → Chrome → Permissions → Nearby devices → Allow**, and allow **Site settings → Local network access**.<br>• **Desktop Chrome/Edge:** Allow **Site settings → Local network access** for the viewer origin. |
