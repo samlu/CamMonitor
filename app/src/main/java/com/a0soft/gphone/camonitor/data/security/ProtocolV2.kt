@@ -28,6 +28,11 @@ object ProtocolV2 {
     const val MAX_DATACHANNEL_BYTES = 4_096
     const val MAX_SEEN_NONCES = 2_000
     const val MAX_ICE_CANDIDATES_PER_PEER = 200
+    const val MAX_SDP_CHARS = 32_768
+    const val MAX_SDP_LINES = 512
+    const val MAX_SDP_MEDIA_SECTIONS = 3
+
+    private val ALLOWED_SDP_MEDIA_TYPES = setOf("video", "audio", "application")
 
     val NONCE_HEX_REGEX = Regex("^[0-9a-f]{32}$")
     val PK_HASH_REGEX = Regex("^[A-Za-z0-9_-]{22}$")
@@ -147,6 +152,49 @@ object ProtocolV2 {
         tag: String
     ): ByteArray =
         "cm2|pair-confirm|$paDeviceId|$pbDeviceId|$timestamp|$nonce|$iv|$ciphertext|$tag".toByteArray(Charsets.UTF_8)
+
+    // --------------------------------------------------------- WebRTC SDP & ICE Guards
+
+    fun extractIceCandidateIp(candidateSdp: String): String {
+        val parts = candidateSdp.trim().split(Regex("\\s+"))
+        return if (parts.size >= 5) parts[4] else ""
+    }
+
+    /**
+     * Rejects loopback and unspecified addresses (127.x.x.x, ::1, 0.0.0.0, ::)
+     * that can never route to a remote peer and can trigger Chrome LNA socket teardown.
+     */
+    fun isDisallowedLoopbackIceCandidate(candidateSdp: String): Boolean {
+        val ip = extractIceCandidateIp(candidateSdp).lowercase()
+        if (ip.isEmpty()) return false
+        return ip == "::1" || ip == "::" || ip == "0.0.0.0" || ip.startsWith("127.")
+    }
+
+    /**
+     * Structural defense-in-depth validator for remote WebRTC OFFER/ANSWER SDPs.
+     * Enforces bounded size/lines, v=0 header, no control chars, and allowlisted
+     * media sections (video/audio/application only, 1..3 sections).
+     */
+    fun isValidRemoteSdp(sdp: String): Boolean {
+        if (sdp.isBlank() || sdp.length > MAX_SDP_CHARS) return false
+        for (ch in sdp) {
+            if (ch < ' ' && ch != '\r' && ch != '\n' && ch != '\t') return false
+        }
+        val lines = sdp.split('\n').map { it.trimEnd('\r') }.filter { it.isNotEmpty() }
+        if (lines.isEmpty() || lines.size > MAX_SDP_LINES) return false
+        if (lines.first() != "v=0") return false
+
+        var mediaCount = 0
+        for (line in lines) {
+            if (line.startsWith("m=")) {
+                mediaCount++
+                if (mediaCount > MAX_SDP_MEDIA_SECTIONS) return false
+                val mediaType = line.substring(2).substringBefore(' ').trim()
+                if (mediaType !in ALLOWED_SDP_MEDIA_TYPES) return false
+            }
+        }
+        return mediaCount in 1..MAX_SDP_MEDIA_SECTIONS
+    }
 
     fun toHex(bytes: ByteArray): String {
         val out = CharArray(bytes.size * 2)

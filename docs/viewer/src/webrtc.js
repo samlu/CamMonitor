@@ -20,6 +20,10 @@ export const PTT_IDLE_RELEASE_MS = 15_000;
 
 export const MAX_ICE_CANDIDATES = 200;
 export const MAX_DATACHANNEL_BYTES = 4_096;
+export const MAX_SDP_CHARS = 32_768;
+export const MAX_SDP_LINES = 512;
+export const MAX_SDP_MEDIA_SECTIONS = 3;
+const ALLOWED_SDP_MEDIA_TYPES = new Set(["video", "audio", "application"]);
 const VALID_NIGHT_MODES = new Set(["AUTO", "NIGHT", "NORMAL"]);
 
 export const ICE_SERVERS = APP_CONFIG.webrtc.iceServers;
@@ -168,6 +172,31 @@ export function isPrivateLocalIp(ip) {
   if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(lower)) return true;
   if (lower.startsWith("fe80:") || /^f[cd][0-9a-f]{2}:/.test(lower)) return true;
   return false;
+}
+
+export function isValidRemoteSdp(sdp) {
+  if (typeof sdp !== "string" || !sdp.trim() || sdp.length > MAX_SDP_CHARS) return false;
+  for (let i = 0; i < sdp.length; i++) {
+    const code = sdp.charCodeAt(i);
+    if (code < 0x20 && code !== 0x0d && code !== 0x0a && code !== 0x09) return false;
+  }
+  const lines = sdp
+    .split("\n")
+    .map((l) => l.replace(/\r$/, ""))
+    .filter((l) => l.length > 0);
+  if (lines.length === 0 || lines.length > MAX_SDP_LINES) return false;
+  if (lines[0] !== "v=0") return false;
+
+  let mediaCount = 0;
+  for (const line of lines) {
+    if (line.startsWith("m=")) {
+      mediaCount += 1;
+      if (mediaCount > MAX_SDP_MEDIA_SECTIONS) return false;
+      const mediaType = line.slice(2).split(" ")[0].trim();
+      if (!ALLOWED_SDP_MEDIA_TYPES.has(mediaType)) return false;
+    }
+  }
+  return mediaCount >= 1 && mediaCount <= MAX_SDP_MEDIA_SECTIONS;
 }
 
 export function shouldFilterRemoteCandidate(candidateSdp, { localNetworkGranted = true } = {}) {
@@ -780,6 +809,10 @@ export function createWebRtcViewerSession({
           break;
         }
         case "ANSWER": {
+          if (!isValidRemoteSdp(message.sdp)) {
+            logger.w("WebRTC", `Rejected malformed remote Answer SDP (len=${typeof message.sdp === "string" ? message.sdp.length : 0})`);
+            return;
+          }
           if (isRemoteDescSet) {
             if (appliedAnswerSdp === message.sdp) {
               logger.d("WebRTC", "Ignoring duplicate Answer with identical SDP");

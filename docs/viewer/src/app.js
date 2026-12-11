@@ -58,13 +58,19 @@ let viewerState = {
 
 const $ = (id) => document.getElementById(id);
 
-function escapeHtml(s) {
-  return String(s)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+function createEl(tag, className = "", text = null) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== null) node.textContent = text;
+  return node;
+}
+
+function createActionButton(className, label, onClick, id = null) {
+  const btn = createEl("button", className, label);
+  btn.type = "button";
+  if (id) btn.id = id;
+  btn.addEventListener("click", onClick);
+  return btn;
 }
 
 function applyTranslations() {
@@ -205,23 +211,23 @@ function renderCenterOverlay() {
   const st = viewerState.connState;
   if (st === "LIVE") {
     wrap.classList.add("hidden");
-    card.innerHTML = "";
+    card.replaceChildren();
     return;
   }
   wrap.classList.remove("hidden");
 
   if (st === "CAMERA_TIMEOUT") {
     const sec = viewerState.connExtra.timeoutSec || 15;
-    card.innerHTML = `
-      <div class="status-card-title">${escapeHtml(t("viewer_status_timeout", { sec }))}</div>
-      <div class="muted">${escapeHtml(t("viewer_timeout_desc"))}</div>
-      <div class="modal-actions">
-        <button id="overlay-back-btn" class="btn-outline" type="button">${escapeHtml(t("action_back"))}</button>
-        <button id="overlay-reconnect-btn" class="btn-primary" type="button">${escapeHtml(t("action_reconnect_now"))}</button>
-      </div>
-    `;
-    $("overlay-back-btn")?.addEventListener("click", () => exitViewer());
-    $("overlay-reconnect-btn")?.addEventListener("click", () => activeSession?.reconnect());
+    const actions = createEl("div", "modal-actions");
+    actions.append(
+      createActionButton("btn-outline", t("action_back"), () => exitViewer(), "overlay-back-btn"),
+      createActionButton("btn-primary", t("action_reconnect_now"), () => activeSession?.reconnect(), "overlay-reconnect-btn")
+    );
+    card.replaceChildren(
+      createEl("div", "status-card-title", t("viewer_status_timeout", { sec })),
+      createEl("div", "muted", t("viewer_timeout_desc")),
+      actions
+    );
     return;
   }
 
@@ -231,16 +237,16 @@ function renderCenterOverlay() {
       reason === "MAX_CAPACITY_REACHED"
         ? t("viewer_rejected_capacity", { max: APP_CONFIG.limits.maxConcurrentViewers })
         : t("viewer_rejected", { reason });
-    card.innerHTML = `
-      <div class="status-card-title">${escapeHtml(t("viewer_status_failed"))}</div>
-      <div class="error-text">${escapeHtml(msg)}</div>
-      <div class="modal-actions">
-        <button id="overlay-back-btn" class="btn-outline" type="button">${escapeHtml(t("action_back"))}</button>
-        <button id="overlay-reconnect-btn" class="btn-primary" type="button">${escapeHtml(t("action_retry"))}</button>
-      </div>
-    `;
-    $("overlay-back-btn")?.addEventListener("click", () => exitViewer());
-    $("overlay-reconnect-btn")?.addEventListener("click", () => activeSession?.reconnect());
+    const actions = createEl("div", "modal-actions");
+    actions.append(
+      createActionButton("btn-outline", t("action_back"), () => exitViewer(), "overlay-back-btn"),
+      createActionButton("btn-primary", t("action_retry"), () => activeSession?.reconnect(), "overlay-reconnect-btn")
+    );
+    card.replaceChildren(
+      createEl("div", "status-card-title", t("viewer_status_failed")),
+      createEl("div", "error-text", msg),
+      actions
+    );
     return;
   }
 
@@ -254,16 +260,15 @@ function renderCenterOverlay() {
             ? t("viewer_signaling_failed_desc")
             : t("viewer_symmetric_nat_desc")
         : "";
-    card.innerHTML = `
-      <div class="status-card-title">${escapeHtml(title)}</div>
-      ${desc ? `<div class="muted">${escapeHtml(desc)}</div>` : ""}
-      <div class="modal-actions">
-        <button id="overlay-back-btn" class="btn-outline" type="button">${escapeHtml(t("action_back"))}</button>
-        <button id="overlay-reconnect-btn" class="btn-primary" type="button">${escapeHtml(t("action_reconnect_now"))}</button>
-      </div>
-    `;
-    $("overlay-back-btn")?.addEventListener("click", () => exitViewer());
-    $("overlay-reconnect-btn")?.addEventListener("click", () => activeSession?.reconnect());
+    const actions = createEl("div", "modal-actions");
+    actions.append(
+      createActionButton("btn-outline", t("action_back"), () => exitViewer(), "overlay-back-btn"),
+      createActionButton("btn-primary", t("action_reconnect_now"), () => activeSession?.reconnect(), "overlay-reconnect-btn")
+    );
+    const nodes = [createEl("div", "status-card-title", title)];
+    if (desc) nodes.push(createEl("div", "muted", desc));
+    nodes.push(actions);
+    card.replaceChildren(...nodes);
     return;
   }
 
@@ -301,55 +306,60 @@ function renderCenterOverlay() {
     }
   ];
 
-  const itemsHtml = steps
-    .map((s) => {
-      const isDone = p.currentStep > s.idx;
-      const isActive = p.currentStep === s.idx;
-      const cls = isDone ? "done" : isActive ? "active" : "";
-      const mark = isDone ? "✓" : isActive ? "●" : "○";
-      const label = isDone ? s.done : isActive ? s.active : s.pending;
-      const dur = isDone && s.dur != null ? `${formatDurationSec(s.dur)}s` : "";
-      return `<li class="step-item ${cls}"><span>${mark} ${escapeHtml(label)}</span><span class="step-dur">${escapeHtml(dur)}</span></li>`;
-    })
-    .join("");
+  const nodes = [
+    createEl("div", "status-card-title", t("viewer_connecting_to", { name: activeCamera?.name || "Camera" }))
+  ];
 
-  const typicalHtml =
-    p.typicalConnectMs != null
-      ? `<div class="muted status-typical">${escapeHtml(
-          t("viewer_usually_connects_in", { sec: formatDurationSec(p.typicalConnectMs) })
-        )}</div>`
-      : "";
-
-  const showCountdown = shouldShowCountdown(p);
-  const countdownPct = Math.round(timeoutProgressFraction(p) * 100);
-  const countdownHtml = showCountdown
-    ? `
-      <div class="muted status-countdown">${escapeHtml(
-        t("viewer_attempt_countdown", { attempt: p.attempt, max: p.maxAttempts, sec: p.remainingTimeoutSec })
-      )}</div>
-      <div class="progress-track"><div id="overlay-progress-fill" class="progress-fill"></div></div>
-    `
-    : "";
-
-  const slowHintHtml = shouldShowSlowHint(p)
-    ? `<div class="hint-warn">${escapeHtml(t("viewer_slow_hint"))}</div>`
-    : "";
-
-  card.innerHTML = `
-    <div class="status-card-title">${escapeHtml(t("viewer_connecting_to", { name: activeCamera?.name || "Camera" }))}</div>
-    ${typicalHtml}
-    <ul class="step-list">${itemsHtml}</ul>
-    ${countdownHtml}
-    ${slowHintHtml}
-    <div class="modal-actions">
-      <button id="overlay-back-btn" class="btn-outline" type="button">${escapeHtml(t("action_back"))}</button>
-    </div>
-  `;
-  const fillEl = $("overlay-progress-fill");
-  if (fillEl) {
-    fillEl.style.width = `${countdownPct}%`;
+  if (p.typicalConnectMs != null) {
+    nodes.push(
+      createEl(
+        "div",
+        "muted status-typical",
+        t("viewer_usually_connects_in", { sec: formatDurationSec(p.typicalConnectMs) })
+      )
+    );
   }
-  $("overlay-back-btn")?.addEventListener("click", () => exitViewer());
+
+  const stepList = createEl("ul", "step-list");
+  for (const s of steps) {
+    const isDone = p.currentStep > s.idx;
+    const isActive = p.currentStep === s.idx;
+    const cls = isDone ? "done" : isActive ? "active" : "";
+    const mark = isDone ? "✓" : isActive ? "●" : "○";
+    const label = isDone ? s.done : isActive ? s.active : s.pending;
+    const dur = isDone && s.dur != null ? `${formatDurationSec(s.dur)}s` : "";
+    const li = createEl("li", cls ? `step-item ${cls}` : "step-item");
+    li.append(createEl("span", "", `${mark} ${label}`), createEl("span", "step-dur", dur));
+    stepList.appendChild(li);
+  }
+  nodes.push(stepList);
+
+  if (shouldShowCountdown(p)) {
+    const countdownPct = Math.round(timeoutProgressFraction(p) * 100);
+    nodes.push(
+      createEl(
+        "div",
+        "muted status-countdown",
+        t("viewer_attempt_countdown", { attempt: p.attempt, max: p.maxAttempts, sec: p.remainingTimeoutSec })
+      )
+    );
+    const track = createEl("div", "progress-track");
+    const fill = createEl("div", "progress-fill");
+    fill.id = "overlay-progress-fill";
+    fill.style.width = `${countdownPct}%`;
+    track.appendChild(fill);
+    nodes.push(track);
+  }
+
+  if (shouldShowSlowHint(p)) {
+    nodes.push(createEl("div", "hint-warn", t("viewer_slow_hint")));
+  }
+
+  const actions = createEl("div", "modal-actions");
+  actions.appendChild(createActionButton("btn-outline", t("action_back"), () => exitViewer(), "overlay-back-btn"));
+  nodes.push(actions);
+
+  card.replaceChildren(...nodes);
 }
 
 async function renderHome() {
@@ -363,7 +373,7 @@ async function renderHome() {
   });
   const listEl = $("camera-list");
   const emptyEl = $("empty-state");
-  listEl.innerHTML = "";
+  listEl.replaceChildren();
 
   if (cameras.length === 0) {
     emptyEl.classList.remove("hidden");
@@ -371,27 +381,25 @@ async function renderHome() {
     emptyEl.classList.add("hidden");
     const now = Date.now();
     for (const cam of cameras) {
-      const card = document.createElement("div");
-      card.className = "camera-card";
-      card.innerHTML = `
-        <div class="camera-card-info">
-          <div class="camera-card-name">${escapeHtml(cam.name)}</div>
-          <div class="camera-card-sub">${escapeHtml(formatRelativeLastConnected(cam.lastConnectedAt, now, t))}</div>
-        </div>
-        <div class="camera-card-actions">
-          <button class="btn-danger-ghost" type="button">${escapeHtml(t("home_unpair"))}</button>
-          <button class="btn-tonal" type="button">${escapeHtml(t("home_connect"))} ▶</button>
-        </div>
-      `;
-      const [unpairBtn, connectBtn] = card.querySelectorAll("button");
-      unpairBtn.addEventListener("click", (e) => {
+      const card = createEl("div", "camera-card");
+      const info = createEl("div", "camera-card-info");
+      info.append(
+        createEl("div", "camera-card-name", cam.name),
+        createEl("div", "camera-card-sub", formatRelativeLastConnected(cam.lastConnectedAt, now, t))
+      );
+
+      const actions = createEl("div", "camera-card-actions");
+      const unpairBtn = createActionButton("btn-danger-ghost", t("home_unpair"), (e) => {
         e.stopPropagation();
         openUnpairModal(cam);
       });
-      connectBtn.addEventListener("click", (e) => {
+      const connectBtn = createActionButton("btn-tonal", `${t("home_connect")} ▶`, (e) => {
         e.stopPropagation();
         openViewer(cam);
       });
+      actions.append(unpairBtn, connectBtn);
+
+      card.append(info, actions);
       card.addEventListener("click", () => openViewer(cam));
       listEl.appendChild(card);
     }

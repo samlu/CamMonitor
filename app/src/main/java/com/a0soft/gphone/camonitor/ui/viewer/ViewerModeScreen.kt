@@ -346,6 +346,9 @@ fun ViewerModeScreen(
         val localIceCandidates = java.util.concurrent.CopyOnWriteArrayList<IceCandidate>()
 
         val pc = webRtcManager.createPeerConnection(targetCamera.deviceId) { candidate ->
+            if (ProtocolV2.isDisallowedLoopbackIceCandidate(candidate.sdp)) {
+                return@createPeerConnection
+            }
             val typeMatch = Regex("typ\\s+(\\w+)").find(candidate.sdp)?.groupValues?.getOrNull(1) ?: "unknown"
             AppLogger.d("ViewerMode", "Forwarding local ICE candidate to camera: mid=${candidate.sdpMid}, type=$typeMatch")
             if (localIceCandidates.size < ProtocolV2.MAX_ICE_CANDIDATES_PER_PEER) {
@@ -496,6 +499,10 @@ fun ViewerModeScreen(
                         if (msg.sid != attemptSid) return@collect
                         if (isRemoteDescriptionSet.get()) {
                             AppLogger.d("ViewerMode", "Ignoring duplicate Answer for active attempt (sid=$attemptSid)")
+                            return@collect
+                        }
+                        if (!ProtocolV2.isValidRemoteSdp(msg.sdp)) {
+                            AppLogger.w("ViewerMode", "Rejected malformed remote Answer SDP from ${targetCamera.deviceId} (len=${msg.sdp.length})")
                             return@collect
                         }
                         val now = System.currentTimeMillis()

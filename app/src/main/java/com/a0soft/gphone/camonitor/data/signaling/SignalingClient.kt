@@ -559,6 +559,16 @@ class MqttSignalingClient(
             val toUnsubscribe = subscribedTopics.filter { it !in desired.keys }
             val toSubscribe = desired.keys.filter { it !in subscribedTopics }
 
+            // Reset pairing rate-limit buckets whenever a fresh pairing inbox topic is subscribed
+            // so prior-session auth failures cannot carry over into a new OTP pairing attempt.
+            for (topic in toSubscribe) {
+                when (desired[topic]) {
+                    TopicBinding.PairRequestInbox -> rateLimiter.remove("pairing:req")
+                    is TopicBinding.PairConfirmInbox -> rateLimiter.remove("pairing:confirm")
+                    else -> Unit
+                }
+            }
+
             if (toUnsubscribe.isNotEmpty()) {
                 try {
                     val builder = Mqtt3Unsubscribe.builder().topicFilter(toUnsubscribe.first())

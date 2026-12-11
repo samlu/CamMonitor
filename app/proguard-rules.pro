@@ -1,7 +1,7 @@
 # Keep line numbers for crash diagnostics
 -keepattributes SourceFile,LineNumberTable
 
-# WebRTC (JNI callbacks & CameraCapturer / Camera2Session reflection in WebRtcManager)
+# WebRTC (JNI callbacks)
 -keep class org.webrtc.** { *; }
 
 # HiveMQ MQTT Client + Netty + JCTools + RxJava2 reflection targets

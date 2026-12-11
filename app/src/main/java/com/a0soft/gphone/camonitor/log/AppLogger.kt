@@ -228,6 +228,17 @@ object AppLogger {
      * The buffer is flushed first: the writer keeps lines in memory between
      * batches, and exporting without flushing silently omits the newest ones.
      */
+    private val EXPORT_UUID_REGEX = Regex(
+        "\\b([0-9a-fA-F]{4})[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{8}([0-9a-fA-F]{4})\\b"
+    )
+
+    /**
+     * Masks full RFC-4122 UUIDs into short correlation tags (`abcd…1234`) when exporting
+     * diagnostic log bundles so shared zips retain session traceability without exposing full IDs.
+     */
+    internal fun redactLogTextForExport(text: String): String =
+        EXPORT_UUID_REGEX.replace(text) { m -> "${m.groupValues[1]}…${m.groupValues[2]}" }
+
     suspend fun exportBundle(): File? = kotlinx.coroutines.withContext(Dispatchers.IO) {
         val dir = logDir ?: return@withContext null
         writerMutex.withLock { flushLocked(rotateIfNeeded = false) }
@@ -246,7 +257,14 @@ object AppLogger {
             ).use { zip ->
                 files.forEach { f ->
                     zip.putNextEntry(java.util.zip.ZipEntry(f.name))
-                    f.inputStream().use { it.copyTo(zip) }
+                    val writer = zip.bufferedWriter(Charsets.UTF_8)
+                    f.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                        lines.forEach { line ->
+                            writer.write(redactLogTextForExport(line))
+                            writer.newLine()
+                        }
+                    }
+                    writer.flush()
                     zip.closeEntry()
                 }
             }

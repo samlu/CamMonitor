@@ -541,6 +541,10 @@ class CameraMonitorService : Service() {
     private fun handleRemoteOffer(senderId: String, sdpStr: String, sid: String) {
         val app = CamMonitorApp.instance
         val startTime = System.currentTimeMillis()
+        if (!ProtocolV2.isValidRemoteSdp(sdpStr)) {
+            AppLogger.w(tag, "Rejected malformed remote Offer SDP from $senderId (len=${sdpStr.length}, sid=$sid)")
+            return
+        }
         AppLogger.i(tag, "Processing WebRTC Offer from $senderId (activeViewers=${app.webRtcManager.activeViewersCount.value}, state=${_streamingState.value}, sid=$sid)")
 
         // Cap max concurrent viewers (allow reconnecting existing peer)
@@ -615,10 +619,9 @@ class CameraMonitorService : Service() {
         }
 
         val pc = app.webRtcManager.createPeerConnection(senderId) { candidate ->
-            // Drop loopback ICE candidates (127.x.x.x / ::1): they can never reach a remote peer
-            // and trigger Chrome 145+ Local Network Access UDP socket closures (-36).
-            val candIp = candidate.sdp.trim().split(Regex("\\s+")).getOrNull(4).orEmpty()
-            if (candIp == "::1" || candIp.startsWith("127.")) {
+            // Drop loopback/unspecified ICE candidates (127.x.x.x / ::1 / 0.0.0.0 / ::): they can
+            // never reach a remote peer and trigger Chrome 145+ Local Network Access socket closures.
+            if (ProtocolV2.isDisallowedLoopbackIceCandidate(candidate.sdp)) {
                 return@createPeerConnection
             }
             val typeMatch = Regex("typ\\s+(\\w+)").find(candidate.sdp)?.groupValues?.getOrNull(1) ?: "unknown"

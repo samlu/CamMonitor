@@ -67,6 +67,17 @@ test("docs/viewer/src/config.js, index.html CSP/SRI/Referrer, and sw.js are sync
   assert.ok(swJs.includes('"./src/config.js"'), "docs/viewer/sw.js must precache ./src/config.js");
   assert.ok(swJs.includes('"./vendor/mqtt.min.js?v=5.16.1"'), "sw.js must precache versioned mqtt.min.js");
   assert.ok(swJs.includes('"./vendor/jsQR.js?v=1.4.0"'), "sw.js must precache versioned jsQR.js");
+
+  // Defense-in-depth DOM XSS guard: zero innerHTML/outerHTML assignments in docs/viewer/src/*.js
+  const srcDir = path.join(REPO_ROOT, "docs", "viewer", "src");
+  for (const file of fs.readdirSync(srcDir).filter((f) => f.endsWith(".js"))) {
+    const content = fs.readFileSync(path.join(srcDir, file), "utf8");
+    assert.equal(
+      /\.(innerHTML|outerHTML)\s*=/.test(content),
+      false,
+      `${file} must not assign innerHTML/outerHTML (use DOM createElement + textContent)`
+    );
+  }
 });
 
 test("runtime Web Viewer modules consume APP_CONFIG values consistently", () => {

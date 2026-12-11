@@ -70,4 +70,14 @@ class AppLoggerTest {
         assertEquals("WebRTC/PeerConnection#1", match.groups[4]?.value)
         assertEquals("ICE failed", match.groups[6]?.value)
     }
+
+    @Test
+    fun testExportRedactionMasksFullUuidsWhilePreservingCorrelation() {
+        val raw = "Received verified v2 [Offer] from 68bef02d-079d-45b9-94e8-60e2115b0500 to 4ed4d40e-adfc-4089-98c7-7a29ab2780fa (sid=86fd05ca147f9ed1)"
+        val redacted = AppLogger.redactLogTextForExport(raw)
+        assertEquals(
+            "Received verified v2 [Offer] from 68be…0500 to 4ed4…80fa (sid=86fd05ca147f9ed1)",
+            redacted
+        )
+    }
 }

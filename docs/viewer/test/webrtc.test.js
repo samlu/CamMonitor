@@ -10,8 +10,11 @@ import {
   extractCandidateIp,
   isLoopbackIp,
   isPrivateLocalIp,
+  isValidRemoteSdp,
   MAX_DATACHANNEL_BYTES,
   MAX_ICE_CANDIDATES,
+  MAX_SDP_CHARS,
+  MAX_SDP_LINES,
   nextNightMode,
   parseControlCommand,
   queryLocalNetworkPermissionState,
@@ -105,6 +108,7 @@ test("Chrome LNA remote ICE candidate filter drops loopback, CGNAT, and private 
   assert.equal(shouldFilterRemoteCandidate(lanHost, { localNetworkGranted: true }), false);
   assert.equal(shouldFilterRemoteCandidate(cgnat, { localNetworkGranted: true }), false);
 
+  // Permission query helper
   assert.equal(await queryLocalNetworkPermissionState(null), "unsupported");
   assert.equal(
     await queryLocalNetworkPermissionState({
@@ -115,6 +119,23 @@ test("Chrome LNA remote ICE candidate filter drops loopback, CGNAT, and private 
     }),
     "prompt"
   );
+});
+
+test("isValidRemoteSdp validates SDP structure, media allowlist, and size/line caps", () => {
+  const validSdp = "v=0\r\no=- 123 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n";
+  assert.equal(isValidRemoteSdp(validSdp), true);
+  assert.equal(isValidRemoteSdp(""), false);
+  assert.equal(isValidRemoteSdp("not-sdp"), false);
+  assert.equal(isValidRemoteSdp("v=0\r\ns=-\r\n"), false, "SDP without m= section must be rejected");
+  assert.equal(isValidRemoteSdp("v=0\r\nm=text 9 UDP 0\r\n"), false, "Disallowed media section must be rejected");
+  assert.equal(
+    isValidRemoteSdp("v=0\r\nm=video 9 x\r\nm=audio 9 x\r\nm=application 9 x\r\nm=video 9 x\r\n"),
+    false,
+    "More than 3 media sections must be rejected"
+  );
+  assert.equal(isValidRemoteSdp("v=0\r\nm=video 9 x\u0000\r\n"), false, "Control chars must be rejected");
+  assert.equal(isValidRemoteSdp("v=0\r\nm=video 9 x\r\n" + "a=x\r\n".repeat(MAX_SDP_LINES)), false);
+  assert.equal(isValidRemoteSdp("v=0\r\nm=video 9 x\r\na=" + "x".repeat(MAX_SDP_CHARS)), false);
 });
 
 function createMockPeerConnection() {
@@ -275,10 +296,16 @@ test("WebRtcViewerSession enforces v2 sid, ICE candidate cap (200), DataChannel 
   }
   assert.equal(mockPc.addedCandidates.length, 0);
 
+  // Malformed ANSWER SDP must be ignored without touching PeerConnection
+  for (const cb of msgHandlers) {
+    await cb({ senderId: "pa-1", message: { type: "ANSWER", sdp: "v=0\r\nm=text 9 bad", sid } });
+  }
+  assert.equal(mockPc.isRemoteDescSet(), false);
+
   // Matching-sid CAMERA_WAKING + ANSWER -> drains up to MAX_ICE_CANDIDATES and saves working broker
   for (const cb of msgHandlers) {
     await cb({ senderId: "pa-1", message: { type: "CAMERA_WAKING", cameraName: "Hallway", sid } });
-    await cb({ senderId: "pa-1", message: { type: "ANSWER", sdp: "v=0\r\nans", cameraName: "Hallway", fps: 24, sid } });
+    await cb({ senderId: "pa-1", message: { type: "ANSWER", sdp: "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=sendonly", cameraName: "Hallway", fps: 24, sid } });
   }
   assert.equal(mockPc.addedCandidates.length, MAX_ICE_CANDIDATES);
   const updatedCam = await storage.getCamera("pa-1");
@@ -388,8 +415,8 @@ test("WebRtcViewerSession extends Offer retry on CAMERA_WAKING, handles duplicat
   assert.equal(sentOffers.length, 1, "Offer must NOT retransmit at 30ms after CAMERA_WAKING");
 
   for (const cb of msgHandlers) {
-    await cb({ senderId: "pa-resilience", message: { type: "ANSWER", sdp: "v=0\r\nans1", sid: sid1 } });
-    await cb({ senderId: "pa-resilience", message: { type: "ANSWER", sdp: "v=0\r\nans1", sid: sid1 } });
+    await cb({ senderId: "pa-resilience", message: { type: "ANSWER", sdp: "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=ans1", sid: sid1 } });
+    await cb({ senderId: "pa-resilience", message: { type: "ANSWER", sdp: "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=ans1", sid: sid1 } });
   }
   assert.equal(pcs.length, 1);
 
@@ -401,8 +428,8 @@ test("WebRtcViewerSession extends Offer retry on CAMERA_WAKING, handles duplicat
   assert.notEqual(sid2, sid1);
 
   for (const cb of msgHandlers) {
-    await cb({ senderId: "pa-resilience", message: { type: "ANSWER", sdp: "v=0\r\nans2", sid: sid2 } });
-    await cb({ senderId: "pa-resilience", message: { type: "ANSWER", sdp: "v=0\r\nans3-different", sid: sid2 } });
+    await cb({ senderId: "pa-resilience", message: { type: "ANSWER", sdp: "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=ans2", sid: sid2 } });
+    await cb({ senderId: "pa-resilience", message: { type: "ANSWER", sdp: "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=ans3-different", sid: sid2 } });
   }
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(pcs.length, 3);
