@@ -51,6 +51,9 @@ CamMonitor turns your spare Android phone into a private, zero-account home secu
 - **Optional Permissions:**
   - **Camera:** Only needed if scanning QR codes inside the Web Viewer (not required when opening a shared `#pair=` link or scanning via the native phone camera).
   - **Microphone:** Only needed when using Push-to-Talk (PTT) intercom.
+  - **Local Network Access (Same-LAN Wi-Fi):**
+    - **Android 17+ (Chrome):** Enable **Android Settings → Apps → Chrome → Permissions → Nearby devices → Allow**, and allow **Site settings → Local network access** if prompted.
+    - **Desktop (Chrome/Edge):** Allow **Site settings → Local network access** when watching cameras on the same Wi-Fi network.
 - **Network:** Active Wi-Fi or mobile data connection allowing outbound MQTT over WSS (TLS port `8884`) and WebRTC (UDP/STUN). *(Viewer-only; the camera device must run the Android app.)*
 
 ---
