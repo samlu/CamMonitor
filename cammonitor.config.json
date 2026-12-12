@@ -1,6 +1,6 @@
 {
   "project": {
-    "githubOwner": "samlu",
+    "githubOwner": "obyrm21-cyber",
     "githubRepo": "CamMonitor",
     "webViewerBaseUrl": "https://samlu.github.io/CamMonitor/viewer/"
   },
@@ -27,8 +27,12 @@
   },
   "webrtc": {
     "iceServers": [
-      { "urls": "stun:stun.l.google.com:19302" },
-      { "urls": "stun:stun1.l.google.com:19302" }
+      {
+        "urls": "stun:stun.l.google.com:19302"
+      },
+      {
+        "urls": "stun:stun1.l.google.com:19302"
+      }
     ],
     "video": {
       "width": 1280,
@@ -48,8 +52,8 @@
     "oledAutoLockSec": 60,
     "maxRecoveryAttempts": 5,
     "nightMode": {
-      "luxEnter": 10.0,
-      "luxExit": 25.0,
+      "luxEnter": 10,
+      "luxExit": 25,
       "debounceMs": 1500
     },
     "battery": {
