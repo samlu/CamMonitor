@@ -42,6 +42,7 @@ import com.a0soft.gphone.camonitor.data.update.ReleaseCheckResult
 import com.a0soft.gphone.camonitor.data.update.ReleaseChecker
 import com.a0soft.gphone.camonitor.data.update.ReleaseInfo
 import com.a0soft.gphone.camonitor.data.update.UpdatePreferenceManager
+import com.a0soft.gphone.camonitor.log.AppLogger
 import com.a0soft.gphone.camonitor.data.update.UpdateInstaller
 import com.a0soft.gphone.camonitor.ui.home.UpdateBannerCard
 import kotlinx.coroutines.delay
