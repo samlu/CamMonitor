@@ -1,0 +1,119 @@
+name: Build and publish signed CamMonitor APK
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out tagged source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate release and signing secrets
+        shell: bash
+        env:
+          KEYSTORE: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          TURN_USERNAME: ${{ secrets.METERED_TURN_USERNAME }}
+          TURN_CREDENTIAL: ${{ secrets.METERED_TURN_CREDENTIAL }}
+        run: |
+          for item in KEYSTORE STORE_PASSWORD KEY_ALIAS KEY_PASSWORD TURN_USERNAME TURN_CREDENTIAL; do
+            if [[ -z "${!item}" ]]; then
+              echo "Missing required Actions secret: $item"
+              exit 1
+            fi
+          done
+
+      - name: Configure stable release signing key
+        shell: bash
+        env:
+          KEYSTORE: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          mkdir -p keystore
+          printf '%s' "$KEYSTORE" | base64 --decode > keystore/release.keystore
+          cat > keystore.properties <<EOF
+          storeFile=keystore/release.keystore
+          storePassword=$STORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+
+      - name: Set app version from tag
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          python3 - "$VERSION" <<'PY'
+          import pathlib, re, sys
+          version = sys.argv[1]
+          p = pathlib.Path("app/build.gradle.kts")
+          source = p.read_text()
+          updated, count = re.subn(r'val appVersionName = "[^"]+"', f'val appVersionName = "{version}"', source, count=1)
+          if count != 1:
+              raise SystemExit("Could not set appVersionName from release tag")
+          p.write_text(updated)
+          PY
+
+      - name: Generate private Metered TURN config
+        shell: bash
+        env:
+          TURN_USERNAME: ${{ secrets.METERED_TURN_USERNAME }}
+          TURN_CREDENTIAL: ${{ secrets.METERED_TURN_CREDENTIAL }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          username = os.environ["TURN_USERNAME"]
+          credential = os.environ["TURN_CREDENTIAL"]
+          urls = [
+              "stun:stun.l.google.com:19302",
+              "stun:stun1.l.google.com:19302",
+              "stun:stun.relay.metered.ca:80",
+              "turn:global.relay.metered.ca:80",
+              "turn:global.relay.metered.ca:80?transport=tcp",
+              "turn:global.relay.metered.ca:443",
+              "turns:global.relay.metered.ca:443?transport=tcp"
+          ]
+          with open("cammonitor.local.json", "w", encoding="utf-8") as f:
+              json.dump({"webrtc": {"iceServers": [
+                  {"urls": url, "username": username, "credential": credential}
+                  for url in urls
+              ]}}, f)
+          PY
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Run unit tests
+        run: gradle --no-daemon testDebugUnitTest
+
+      - name: Build signed APK
+        run: gradle --no-daemon assembleRelease
+
+      - name: Prepare release APK
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          cp app/build/outputs/apk/release/*.apk "CamMonitor-${VERSION}.apk"
+          sha256sum "CamMonitor-${VERSION}.apk" > "CamMonitor-${VERSION}.apk.sha256"
+
+      - name: Publish GitHub Release with APK
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            CamMonitor-*.apk
+            CamMonitor-*.apk.sha256
