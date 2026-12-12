@@ -35,7 +35,7 @@ import com.a0soft.gphone.camonitor.data.update.ReleaseInfo
 @Composable
 fun UpdateBannerCard(
     release: ReleaseInfo,
-    onViewUpdate: (url: String) -> Unit,
+    onViewUpdate: (url: String, digest: String?) -> Unit,
     onSkipVersion: (version: String) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
@@ -117,8 +117,8 @@ fun UpdateBannerCard(
                     Text(text = stringResource(R.string.update_action_skip))
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Button(onClick = { onViewUpdate(release.releaseUrl) }) {
-                    Text(text = stringResource(R.string.update_action_view))
+                Button(onClick = { onViewUpdate(release.apkDownloadUrl ?: release.releaseUrl, release.apkDigest) }) {
+                    Text(text = if (release.apkDownloadUrl != null) "İndir ve kur" else stringResource(R.string.update_action_view))
                 }
             }
         }
