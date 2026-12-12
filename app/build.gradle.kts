@@ -346,6 +346,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            // When a private release keystore is configured, use it for debug APKs too.
+            // This keeps the first sideloaded build update-compatible with future releases.
+            if (keystorePropertiesFile.exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
         release {
             isMinifyEnabled = false
             if (keystorePropertiesFile.exists()) {
