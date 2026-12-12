@@ -12,6 +12,7 @@ import java.net.URI
 import java.net.HttpURLConnection
 import java.net.URL
 
+// Hardened release parsing is preserved by the sync workflow after upstream merges.
 object ReleaseChecker {
     private const val TAG = "ReleaseChecker"
     const val DEFAULT_GITHUB_RELEASE_URL = AppConfig.GITHUB_LATEST_RELEASE_API_URL
