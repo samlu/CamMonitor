@@ -10,6 +10,8 @@
     <string name="notification_title">CamMonitor 运行中</string>
     <string name="notification_text">镜头串流正在后台持续运行</string>
     <string name="notification_waiting_for_viewers">等待观看端连接</string>
+    <string name="notification_camera_off">相机已关闭 · 麦克风可用</string>
+    <string name="notification_audio_only">仅音频 · 相机已关闭</string>
     <string name="notification_streaming_live">正在实时串流给观看端</string>
     <string name="notification_standby_waiting">镜头待命模式（感光元件已暂停以节省电量）。等待观看端连接…</string>
 
