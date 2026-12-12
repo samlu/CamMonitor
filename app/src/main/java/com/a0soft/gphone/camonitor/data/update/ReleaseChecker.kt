@@ -6,14 +6,59 @@ import com.a0soft.gphone.camonitor.log.AppLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.URI
 import java.net.HttpURLConnection
 import java.net.URL
 
 object ReleaseChecker {
     private const val TAG = "ReleaseChecker"
     const val DEFAULT_GITHUB_RELEASE_URL = AppConfig.GITHUB_LATEST_RELEASE_API_URL
+
+    const val MAX_RESPONSE_BYTES = 262_144
+
+    /**
+     * Allow the configured fork and the upstream project page for informational release links.
+     * APK installation remains restricted to the configured repository by UpdateInstaller.
+     */
+    fun sanitizeReleaseUrl(rawUrl: String?): String {
+        val candidate = rawUrl?.trim().orEmpty()
+        if (candidate.isEmpty()) return AppConfig.GITHUB_RELEASES_URL
+        return try {
+            val uri = URI(candidate).normalize()
+            val scheme = uri.scheme?.lowercase()
+            val host = uri.host?.lowercase()
+            val path = uri.rawPath.orEmpty()
+            val allowedPaths = listOf(
+                "/${AppConfig.GITHUB_OWNER}/${AppConfig.GITHUB_REPO}",
+                "/samlu/CamMonitor"
+            )
+            val traversal = path.split('/').any { it == ".." } || path.contains("%2e", ignoreCase = true)
+            val allowed = allowedPaths.any { path.equals(it, true) || path.startsWith("$it/", true) }
+            if (scheme == "https" && host == "github.com" &&
+                (uri.port == -1 || uri.port == 443) && uri.userInfo == null && !traversal && allowed
+            ) candidate else AppConfig.GITHUB_RELEASES_URL
+        } catch (_: Exception) {
+            AppConfig.GITHUB_RELEASES_URL
+        }
+    }
+
+    internal fun readBoundedUtf8(input: InputStream, maxBytes: Int = MAX_RESPONSE_BYTES): String {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(4096)
+        var total = 0
+        input.use { stream ->
+            while (true) {
+                val count = stream.read(buffer)
+                if (count < 0) break
+                total += count
+                if (total > maxBytes) throw IllegalStateException("Update response exceeded $maxBytes bytes")
+                output.write(buffer, 0, count)
+            }
+        }
+        return output.toString(Charsets.UTF_8.name())
+    }
 
     /**
      * Parses the GitHub release JSON object into a [ReleaseInfo] model.
@@ -25,7 +70,7 @@ object ReleaseChecker {
             if (tag.isEmpty()) return null
             val versionName = tag.removePrefix("v").removePrefix("V")
             val title = json.optString("name", "CamMonitor $tag")
-            val releaseUrl = json.optString("html_url", AppConfig.GITHUB_RELEASES_URL)
+            val releaseUrl = sanitizeReleaseUrl(json.optString("html_url", AppConfig.GITHUB_RELEASES_URL))
             val releaseNotes = json.optString("body", "")
             val assets = json.optJSONArray("assets")
             var apkUrl: String? = null
@@ -102,8 +147,7 @@ object ReleaseChecker {
 
             val responseCode = connection.responseCode
             if (responseCode == HttpURLConnection.HTTP_OK) {
-                val reader = BufferedReader(InputStreamReader(connection.inputStream))
-                val response = reader.use { it.readText() }
+                val response = readBoundedUtf8(connection.inputStream)
                 val release = parseReleaseJson(response)
                     ?: return@withContext ReleaseCheckResult.Error("Failed to parse release payload")
                 
