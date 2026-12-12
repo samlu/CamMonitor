@@ -87,6 +87,29 @@ jobs:
               json.dump(config, f)
           PY
 
+      - name: Configure stable signing key when repository secrets are available
+        shell: bash
+        env:
+          KEYSTORE: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$KEYSTORE" && -n "$STORE_PASSWORD" && -n "$KEY_ALIAS" && -n "$KEY_PASSWORD" ]]; then
+            mkdir -p keystore
+            printf '%s' "$KEYSTORE" | base64 --decode > keystore/release.keystore
+            cat > keystore.properties <<EOF
+          storeFile=keystore/release.keystore
+          storePassword=$STORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+            echo "Stable signing key configured; debug APK will be update-compatible with signed releases."
+          else
+            echo "::warning::Signing secrets are not configured. This test APK uses a temporary debug key and cannot update in place to the signed release."
+            echo "Add SIGNING_KEYSTORE_BASE64, SIGNING_STORE_PASSWORD, SIGNING_KEY_ALIAS and SIGNING_KEY_PASSWORD before installing the final update-enabled APK." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
