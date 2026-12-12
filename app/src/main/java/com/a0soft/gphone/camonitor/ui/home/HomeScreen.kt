@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.text.format.DateFormat
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,6 +34,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
+import com.a0soft.gphone.camonitor.data.update.UpdateInstaller
 import com.a0soft.gphone.camonitor.R
 import com.a0soft.gphone.camonitor.data.model.PairedDevice
 import com.a0soft.gphone.camonitor.data.security.SecurityRepository
@@ -56,6 +59,7 @@ fun HomeRoute(
     onOpenAbout: () -> Unit
 ) {
     val context = LocalContext.current
+    val updateScope = rememberCoroutineScope()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     LifecycleResumeEffect(Unit) {
@@ -72,14 +76,25 @@ fun HomeRoute(
         onMarkStealthIntroSeen = viewModel::markStealthIntroSeen,
         onSkipVersion = viewModel::skipVersion,
         onDismissUpdate = viewModel::dismissUpdateBanner,
-        onOpenReleaseUrl = { url ->
-            try {
-                val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        onOpenReleaseUrl = { url, digest ->
+            if (url.contains("/releases/download/") && url.endsWith(".apk", ignoreCase = true)) {
+                updateScope.launch {
+                    try {
+                        UpdateInstaller.downloadAndInstall(context, url, digest)
+                    } catch (e: Exception) {
+                        AppLogger.w("HomeRoute", "APK update failed: ${e.message}")
+                        Toast.makeText(context, e.message ?: "Güncelleme başlatılamadı", Toast.LENGTH_LONG).show()
+                    }
                 }
-                context.startActivity(intent)
-            } catch (e: Exception) {
-                AppLogger.w("HomeRoute", "Failed to open release URL: ${e.message}")
+            } else {
+                try {
+                    val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                } catch (e: Exception) {
+                    AppLogger.w("HomeRoute", "Failed to open release URL: ${e.message}")
+                }
             }
         },
         onChangeLanguage = { tag ->
@@ -109,7 +124,7 @@ fun HomeScreen(
     onMarkStealthIntroSeen: () -> Unit,
     onSkipVersion: (String) -> Unit,
     onDismissUpdate: () -> Unit,
-    onOpenReleaseUrl: (String) -> Unit,
+    onOpenReleaseUrl: (String, String?) -> Unit,
     onChangeLanguage: (String) -> Unit,
     onOpenSystemLanguageSettings: () -> Unit,
     onStartCameraMode: (startInStealth: Boolean) -> Unit,
