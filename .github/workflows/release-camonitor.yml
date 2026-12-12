@@ -2,7 +2,10 @@ name: Build and publish signed CamMonitor APK
 
 on:
   push:
-    tags: ["v*", "V*"]
+    branches:
+      - feature/cammonitor-201-autoupdate
+    paths:
+      - release-trigger.txt
 
 permissions:
   contents: write
@@ -11,10 +14,26 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out tagged source
+      - name: Check out source
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Calculate next patch version
+        id: version
+        shell: bash
+        run: |
+          git fetch --tags --force
+          LAST="$(git tag -l 'v[0-9]*' --sort=-v:refname | head -n1)"
+          if [[ -z "$LAST" ]]; then
+            VERSION="2.0.3"
+          else
+            BASE="${LAST#v}"
+            IFS=. read -r MAJOR MINOR PATCH <<< "$BASE"
+            VERSION="$MAJOR.$MINOR.$((PATCH + 1))"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Publishing CamMonitor $VERSION"
 
       - name: Validate release and signing secrets
         shell: bash
@@ -50,18 +69,19 @@ jobs:
           keyPassword=$KEY_PASSWORD
           EOF
 
-      - name: Set app version from tag
+      - name: Set app version
         shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          VERSION="${GITHUB_REF_NAME#[vV]}"
-          python3 - "$VERSION" <<'PY'
-          import pathlib, re, sys
-          version = sys.argv[1]
+          python3 - <<'PY'
+          import os, pathlib, re
+          version = os.environ["VERSION"]
           p = pathlib.Path("app/build.gradle.kts")
           source = p.read_text()
           updated, count = re.subn(r'val appVersionName = "[^"]+"', f'val appVersionName = "{version}"', source, count=1)
           if count != 1:
-              raise SystemExit("Could not set appVersionName from release tag")
+              raise SystemExit("Could not set appVersionName")
           p.write_text(updated)
           PY
 
@@ -105,15 +125,20 @@ jobs:
 
       - name: Prepare release APK
         shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          VERSION="${GITHUB_REF_NAME#[vV]}"
           cp app/build/outputs/apk/release/*.apk "CamMonitor-${VERSION}.apk"
           sha256sum "CamMonitor-${VERSION}.apk" > "CamMonitor-${VERSION}.apk.sha256"
 
-      - name: Publish GitHub Release with APK
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          files: |
-            CamMonitor-*.apk
-            CamMonitor-*.apk.sha256
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "v${VERSION}" "CamMonitor-${VERSION}.apk" "CamMonitor-${VERSION}.apk.sha256" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --target "${GITHUB_SHA}" \
+            --title "CamMonitor ${VERSION}" \
+            --generate-notes \
+            --latest
