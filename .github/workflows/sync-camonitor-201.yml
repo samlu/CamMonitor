@@ -34,6 +34,9 @@ jobs:
             git merge --abort || true
             exit 1
           }
+          # Keep our tested updater implementation intact; upstream has overlapping
+          # declarations that otherwise get duplicated by the automatic merge.
+          git checkout HEAD -- app/src/main/java/com/a0soft/gphone/camonitor/data/update/ReleaseChecker.kt
           python3 - <<'PY'
           from pathlib import Path
           p = Path("app/build.gradle.kts")
