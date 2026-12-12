@@ -54,6 +54,7 @@ class CamMonitorApp : Application() {
         com.a0soft.gphone.camonitor.ui.common.AppLifecycleObserver.init(this)
         createNotificationChannel()
         com.a0soft.gphone.camonitor.worker.UpdateWorkScheduler.schedulePeriodicCheck(this)
+        com.a0soft.gphone.camonitor.worker.UpdateWorkScheduler.scheduleImmediateCheck(this)
     }
 
     private fun createNotificationChannel() {
