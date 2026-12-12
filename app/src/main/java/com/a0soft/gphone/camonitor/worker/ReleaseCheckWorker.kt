@@ -6,6 +6,7 @@ import androidx.work.WorkerParameters
 import com.a0soft.gphone.camonitor.data.update.ReleaseCheckResult
 import com.a0soft.gphone.camonitor.data.update.ReleaseChecker
 import com.a0soft.gphone.camonitor.data.update.UpdatePreferenceManager
+import com.a0soft.gphone.camonitor.data.update.UpdateInstaller
 import com.a0soft.gphone.camonitor.ui.common.AppLifecycleObserver
 import com.a0soft.gphone.camonitor.ui.common.UpdateNotificationHelper
 import com.a0soft.gphone.camonitor.log.AppLogger
@@ -34,6 +35,17 @@ class ReleaseCheckWorker(
             }
 
             prefs.saveCachedRelease(release)
+
+            val apkUrl = release.apkDownloadUrl
+            if (!apkUrl.isNullOrBlank()) {
+                try {
+                    UpdateInstaller.downloadAndInstall(context, apkUrl, release.apkDigest, installAfterDownload = false)
+                    AppLogger.i(tag, "Verified update APK ${release.versionName} downloaded in background")
+                } catch (e: Exception) {
+                    AppLogger.w(tag, "Background APK download failed: ${e.message}")
+                    return@withContext Result.retry()
+                }
+            }
 
             // Post system status bar notification if app is in background
             if (!AppLifecycleObserver.isAppInForeground) {
