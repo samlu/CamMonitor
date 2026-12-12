@@ -10,6 +10,8 @@
     <string name="notification_title">CamMonitor 動作中</string>
     <string name="notification_text">カメラ配信がバックグラウンドで動作しています</string>
     <string name="notification_waiting_for_viewers">ビューアーの接続を待っています</string>
+    <string name="notification_camera_off">カメラオフ・マイク使用可能</string>
+    <string name="notification_audio_only">音声のみ・カメラオフ</string>
     <string name="notification_streaming_live">ビューアーにライブ配信中</string>
     <string name="notification_standby_waiting">カメラは待機中です（省電力のためセンサーを停止中）。ビューアーを待っています...</string>
 
