@@ -27,12 +27,30 @@ object ReleaseChecker {
             val title = json.optString("name", "CamMonitor $tag")
             val releaseUrl = json.optString("html_url", AppConfig.GITHUB_RELEASES_URL)
             val releaseNotes = json.optString("body", "")
+            val assets = json.optJSONArray("assets")
+            var apkUrl: String? = null
+            var apkDigest: String? = null
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(i) ?: continue
+                    val name = asset.optString("name", "")
+                    val candidate = asset.optString("browser_download_url", "")
+                    val expectedPrefix = "https://github.com/" + AppConfig.GITHUB_OWNER + "/" + AppConfig.GITHUB_REPO + "/releases/download/"
+                    if (name.endsWith(".apk", ignoreCase = true) && candidate.startsWith(expectedPrefix)) {
+                        apkUrl = candidate
+                        apkDigest = asset.optString("digest", "").takeIf { it.startsWith("sha256:") }
+                        break
+                    }
+                }
+            }
             ReleaseInfo(
                 versionName = versionName,
                 tag = tag,
                 title = title,
                 releaseUrl = releaseUrl,
-                releaseNotes = releaseNotes
+                releaseNotes = releaseNotes,
+                apkDownloadUrl = apkUrl,
+                apkDigest = apkDigest
             )
         } catch (e: Exception) {
             AppLogger.w(TAG, "Error parsing GitHub release JSON: ${e.message}")
