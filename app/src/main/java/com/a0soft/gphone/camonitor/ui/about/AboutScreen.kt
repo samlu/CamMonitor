@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.widget.Toast
 import androidx.core.net.toUri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -41,6 +42,7 @@ import com.a0soft.gphone.camonitor.data.update.ReleaseCheckResult
 import com.a0soft.gphone.camonitor.data.update.ReleaseChecker
 import com.a0soft.gphone.camonitor.data.update.ReleaseInfo
 import com.a0soft.gphone.camonitor.data.update.UpdatePreferenceManager
+import com.a0soft.gphone.camonitor.data.update.UpdateInstaller
 import com.a0soft.gphone.camonitor.ui.home.UpdateBannerCard
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -247,11 +249,21 @@ fun AboutScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 UpdateBannerCard(
                     release = release,
-                    onViewUpdate = { url ->
-                        val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    onViewUpdate = { url, digest ->
+                        if (url.contains("/releases/download/") && url.endsWith(".apk", ignoreCase = true)) {
+                            scope.launch {
+                                try {
+                                    UpdateInstaller.downloadAndInstall(context, url, digest)
+                                } catch (e: Exception) {
+                                    Toast.makeText(context, e.message ?: "Güncelleme başlatılamadı", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        } else {
+                            val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
                         }
-                        context.startActivity(intent)
                     },
                     onSkipVersion = { version ->
                         updatePrefs.skipVersion(version)
