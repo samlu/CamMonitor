@@ -3,3 +3,4 @@ Automated release trigger. Version is calculated by GitHub Actions.
 Automatic background APK download and install-ready notification enabled.
 
 Matrix rebrand: app label and X camera icon.
+Automatic update download fix: trigger release build.
