@@ -1,0 +1,111 @@
+name: Sync CamMonitor 2.0.1 and build customized app
+
+on:
+  push:
+    branches: [feature/cammonitor-201-autoupdate]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cammonitor-201-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out our feature branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/cammonitor-201-autoupdate
+          fetch-depth: 0
+
+      - name: Merge upstream 2.0.1 without discarding our camera controls
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/samlu/CamMonitor.git
+          git fetch upstream refs/tags/2.0.1
+          git merge --no-commit --no-ff -X ours FETCH_HEAD || {
+            echo "Merge stopped. Refusing to build a partially merged source tree."
+            git merge --abort || true
+            exit 1
+          }
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/build.gradle.kts")
+          s = p.read_text()
+          import re
+          s, n = re.subn(r'val appVersionName = "[^"]+"', 'val appVersionName = "2.0.2"', s, count=1)
+          if n != 1:
+              raise SystemExit("Could not set custom app version to 2.0.2")
+          p.write_text(s)
+          PY
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "Merge upstream CamMonitor 2.0.1 and prepare custom 2.0.2"
+          fi
+
+      - name: Require Metered TURN credentials
+        shell: bash
+        env:
+          TURN_USERNAME: ${{ secrets.METERED_TURN_USERNAME }}
+          TURN_CREDENTIAL: ${{ secrets.METERED_TURN_CREDENTIAL }}
+        run: |
+          if [[ -z "$TURN_USERNAME" || -z "$TURN_CREDENTIAL" ]]; then
+            echo "Missing METERED_TURN_USERNAME or METERED_TURN_CREDENTIAL repository secrets."
+            exit 1
+          fi
+
+      - name: Generate private TURN build config
+        shell: bash
+        env:
+          TURN_USERNAME: ${{ secrets.METERED_TURN_USERNAME }}
+          TURN_CREDENTIAL: ${{ secrets.METERED_TURN_CREDENTIAL }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          username = os.environ["TURN_USERNAME"]
+          credential = os.environ["TURN_CREDENTIAL"]
+          urls = [
+              "stun:stun.l.google.com:19302",
+              "stun:stun1.l.google.com:19302",
+              "stun:stun.relay.metered.ca:80",
+              "turn:global.relay.metered.ca:80",
+              "turn:global.relay.metered.ca:80?transport=tcp",
+              "turn:global.relay.metered.ca:443",
+              "turns:global.relay.metered.ca:443?transport=tcp"
+          ]
+          config = {"webrtc": {"iceServers": [
+              {"urls": url, "username": username, "credential": credential}
+              for url in urls
+          ]}}
+          with open("cammonitor.local.json", "w", encoding="utf-8") as f:
+              json.dump(config, f)
+          PY
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Run unit tests
+        run: gradle --no-daemon testDebugUnitTest
+
+      - name: Build APK
+        run: gradle --no-daemon assembleDebug
+
+      - name: Publish APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CamMonitor-2.0.2-custom-debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Push verified upstream merge to our feature branch
+        run: git push origin HEAD:feature/cammonitor-201-autoupdate
