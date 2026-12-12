@@ -1,12 +1,33 @@
 import { APP_CONFIG } from "./config.js";
 import {
-  createEnvelope,
+  buildE2eeAad,
+  buildE2eeSigInput,
+  buildPairConfirmAad,
+  buildPairConfirmSigInput,
+  buildPairReqAad,
+  buildPairReqSigInput,
+  computePublicKeyHash,
+  constantTimeEquals,
+  createE2eeEnvelope,
+  createPairRequestEnvelope,
+  dayBucketFor,
   decryptAesGcm,
-  deriveEcdhKey,
-  deriveOtpKey,
-  randomHex,
+  deriveEcdhEncKey,
+  deriveOtpConfirmKey,
+  deriveOtpReqKey,
+  derivePairedRxTopic,
+  derivePairedRxTopicsWindow,
+  derivePairMailboxKey,
+  derivePairPaRxTopic,
+  derivePairPbRxTopic,
+  derivePairTopicKey,
+  DEVICE_ID_REGEX,
+  generateOpaqueClientId,
+  NONCE_HEX_REGEX,
+  PROTOCOL_VERSION,
   utf8Decode,
-  verifyEnvelopeSignature
+  utf8Encode,
+  verifyPayload
 } from "./crypto.js";
 import { logger } from "./logger.js";
 
@@ -16,13 +37,20 @@ const BROKERS_BY_HOST = new Map(
   APP_CONFIG.signaling.brokers.map((b) => [b.host.toLowerCase(), b])
 );
 
-export const SIGNALING_TOPIC_PREFIX = APP_CONFIG.signaling.topicPrefix;
-export const DEFAULT_BROKER_URL = `wss://${PRIMARY_BROKER.host}:${PRIMARY_BROKER.wssPort}${PRIMARY_BROKER.wssPath}`;
+function brokerToWssUrl(broker) {
+  return `wss://${broker.host}:${broker.wssPort}${broker.wssPath}`;
+}
+
+export const DEFAULT_BROKER_URL = brokerToWssUrl(PRIMARY_BROKER);
 export const ALLOWED_BROKER_HOSTS = new Set(BROKERS_BY_HOST.keys());
 export const TIMESTAMP_TOLERANCE_MS = 120_000;
 export const NONCE_RETENTION_MS = 120_000;
+export const MAX_SEEN_NONCES = 2_000;
+export const MAX_MQTT_PAYLOAD_BYTES = 65_536;
+export const MAX_PAIR_PAYLOAD_BYTES = 16_384;
 export const PUBLISH_TIMEOUT_MS = 5000;
 export const PAGE_HIDDEN_REFRESH_MS = 10_000;
+export const ROLLOVER_CHECK_INTERVAL_MS = 15 * 60_000;
 
 export function isClientHealthy(client) {
   if (!client) return false;
@@ -33,6 +61,10 @@ export function isClientHealthy(client) {
   return true;
 }
 
+/**
+ * Resolves a broker hint (URL or host) strictly to a canonical allowlisted WSS URL.
+ * Never returns raw user-supplied port/path/userinfo.
+ */
 export function resolveBrokerUrl(brokerHint) {
   if (!brokerHint || typeof brokerHint !== "string") {
     return DEFAULT_BROKER_URL;
@@ -43,83 +75,208 @@ export function resolveBrokerUrl(brokerHint) {
   try {
     if (trimmed.startsWith("wss://") || trimmed.startsWith("ws://")) {
       const parsed = new URL(trimmed);
-      if (parsed.protocol === "wss:" && ALLOWED_BROKER_HOSTS.has(parsed.hostname.toLowerCase())) {
-        return trimmed;
+      if (parsed.protocol === "wss:") {
+        const matched = BROKERS_BY_HOST.get(parsed.hostname.toLowerCase());
+        if (matched) return brokerToWssUrl(matched);
       }
       return DEFAULT_BROKER_URL;
     }
     const hostOnly = trimmed.split(":")[0].toLowerCase();
     const matched = BROKERS_BY_HOST.get(hostOnly);
     if (matched) {
-      return `wss://${matched.host}:${matched.wssPort}${matched.wssPath}`;
+      return brokerToWssUrl(matched);
     }
   } catch (_) {}
   return DEFAULT_BROKER_URL;
 }
 
+export function extractBrokerHost(brokerUrl) {
+  try {
+    return new URL(brokerUrl).hostname.toLowerCase();
+  } catch (_) {
+    return PRIMARY_BROKER.host.toLowerCase();
+  }
+}
+
+export function resolveBrokerOrder(preferredHint = null) {
+  const ordered = [
+    PRIMARY_BROKER,
+    ...APP_CONFIG.signaling.brokers.filter((b) => b.host !== PRIMARY_BROKER.host)
+  ].map(brokerToWssUrl);
+
+  if (!preferredHint) return ordered;
+  const preferredUrl = resolveBrokerUrl(preferredHint);
+  return [preferredUrl, ...ordered.filter((u) => u !== preferredUrl)];
+}
+
+export function getAlternateBrokerUrl(currentUrl) {
+  const ordered = resolveBrokerOrder(null);
+  return ordered.find((u) => u !== currentUrl) || null;
+}
+
 export function isValidEnvelopeShape(env) {
   if (!env || typeof env !== "object") return false;
   return (
-    typeof env.senderId === "string" &&
-    env.senderId.length > 0 &&
-    typeof env.recipientId === "string" &&
-    env.recipientId.length > 0 &&
-    typeof env.timestamp === "number" &&
-    Number.isFinite(env.timestamp) &&
-    typeof env.nonce === "string" &&
-    env.nonce.length > 0 &&
-    typeof env.ciphertext === "string" &&
-    env.ciphertext.length > 0 &&
+    env.v === PROTOCOL_VERSION &&
+    typeof env.ts === "number" &&
+    Number.isSafeInteger(env.ts) &&
+    env.ts > 0 &&
+    typeof env.n === "string" &&
+    NONCE_HEX_REGEX.test(env.n) &&
     typeof env.iv === "string" &&
     env.iv.length > 0 &&
+    typeof env.ct === "string" &&
+    env.ct.length > 0 &&
     typeof env.tag === "string" &&
     env.tag.length > 0 &&
-    typeof env.signature === "string" &&
-    env.signature.length > 0
+    typeof env.sig === "string" &&
+    env.sig.length > 0
   );
 }
 
 /**
- * Pure, testable signaling envelope processor mirroring Android SecurityRepository + MqttSignalingClient.
+ * Per-peer token bucket + authentication-failure cooldown limiter.
+ */
+export function createPeerRateLimiter({
+  maxBurstTokens = 60,
+  refillTokensPerSec = 30,
+  failureThreshold = 10,
+  failureWindowMs = 10_000,
+  cooldownMs = 5_000,
+  maxTrackedKeys = 64
+} = {}) {
+  const states = new Map();
+
+  function getOrCreate(key, nowMs) {
+    let st = states.get(key);
+    if (st) {
+      states.delete(key);
+      states.set(key, st);
+      return st;
+    }
+    if (states.size >= maxTrackedKeys) {
+      const oldest = states.keys().next().value;
+      if (oldest !== undefined) states.delete(oldest);
+    }
+    st = {
+      tokens: maxBurstTokens,
+      lastRefillMs: nowMs,
+      consecutiveFailures: 0,
+      firstFailureMs: 0,
+      cooldownUntilMs: 0
+    };
+    states.set(key, st);
+    return st;
+  }
+
+  return {
+    tryAcquire(key, nowMs) {
+      const st = getOrCreate(key, nowMs);
+      if (nowMs < st.cooldownUntilMs) return false;
+      const elapsedMs = Math.max(0, nowMs - st.lastRefillMs);
+      if (elapsedMs > 0) {
+        st.tokens = Math.min(maxBurstTokens, st.tokens + (elapsedMs / 1000) * refillTokensPerSec);
+        st.lastRefillMs = nowMs;
+      }
+      if (st.tokens < 1) return false;
+      st.tokens -= 1;
+      return true;
+    },
+    recordAuthFailure(key, nowMs) {
+      const st = getOrCreate(key, nowMs);
+      if (st.consecutiveFailures === 0 || nowMs - st.firstFailureMs > failureWindowMs) {
+        st.consecutiveFailures = 1;
+        st.firstFailureMs = nowMs;
+      } else {
+        st.consecutiveFailures += 1;
+      }
+      if (st.consecutiveFailures >= failureThreshold) {
+        st.cooldownUntilMs = nowMs + cooldownMs;
+        st.consecutiveFailures = 0;
+        return true;
+      }
+      return false;
+    },
+    recordAuthSuccess(key) {
+      const st = states.get(key);
+      if (st) {
+        st.consecutiveFailures = 0;
+        st.firstFailureMs = 0;
+        st.cooldownUntilMs = 0;
+      }
+    },
+    clear() {
+      states.clear();
+    }
+  };
+}
+
+/**
+ * Pure, testable Protocol v2 envelope processor mirroring Android SecurityRepository + SignalingClient.
+ * Enforces payload byte limits, per-peer rate limits, fail-closed nonce cap, and AES-GCM-before-ECDSA.
  */
 export function createEnvelopeProcessor({
   getIdentity,
-  getPairedCamera,
   nowFn = () => Date.now(),
-  allowPairRequest = false
+  rateLimiter = createPeerRateLimiter()
 }) {
   const seenNonces = new Map();
   const lastOfferTimestamps = new Map();
-  let activeOtp = null;
-  let activeOtpExpiresAt = 0;
-  let expectedOtpPeerId = null;
+  let lastSweepMs = 0;
+  let lastAuthWarnMs = 0;
+
+  let activePairing = null; // { otp, expectedPaDeviceId, expectedPaPkHash, expiresAt }
+
+  function warnAuthThrottled(now, msg) {
+    if (now - lastAuthWarnMs >= 2000) {
+      lastAuthWarnMs = now;
+      logger.w("Signaling", msg);
+    }
+  }
 
   function cleanExpiredNonces(now) {
-    for (const [nonce, ts] of seenNonces.entries()) {
+    for (const [k, ts] of seenNonces.entries()) {
       if (now - ts > NONCE_RETENTION_MS) {
-        seenNonces.delete(nonce);
+        seenNonces.delete(k);
       }
     }
+    lastSweepMs = now;
   }
 
-  function setActivePairingOtp(otp, expectedPeerId = null, ttlMs = 5 * 60_000) {
-    activeOtp = otp;
-    activeOtpExpiresAt = nowFn() + ttlMs;
-    expectedOtpPeerId = expectedPeerId;
-  }
-
-  function getActivePairingOtp() {
-    if (activeOtp && nowFn() > activeOtpExpiresAt) {
-      activeOtp = null;
-      expectedOtpPeerId = null;
+  function reserveNonce(nonceKey, envelopeTs, now) {
+    if (now - lastSweepMs >= 5000 || seenNonces.size >= MAX_SEEN_NONCES) {
+      cleanExpiredNonces(now);
     }
-    return activeOtp;
+    if (seenNonces.size >= MAX_SEEN_NONCES) {
+      warnAuthThrottled(now, `Anti-replay nonce cache full (${MAX_SEEN_NONCES}); failing closed`);
+      return false;
+    }
+    if (seenNonces.has(nonceKey)) {
+      logger.d("Signaling", `Dropped duplicate nonce ${nonceKey}`);
+      return false;
+    }
+    seenNonces.set(nonceKey, envelopeTs);
+    return true;
   }
 
-  function clearPairingOtp() {
-    activeOtp = null;
-    activeOtpExpiresAt = 0;
-    expectedOtpPeerId = null;
+  function setActivePairingContext(otp, expectedPaDeviceId, expectedPaPkHash, ttlMs = 5 * 60_000) {
+    activePairing = {
+      otp,
+      expectedPaDeviceId,
+      expectedPaPkHash,
+      expiresAt: nowFn() + ttlMs
+    };
+  }
+
+  function getActivePairingContext() {
+    if (activePairing && nowFn() > activePairing.expiresAt) {
+      activePairing = null;
+    }
+    return activePairing;
+  }
+
+  function clearPairingContext() {
+    activePairing = null;
   }
 
   function nextOfferTimestamp(cameraDeviceId) {
@@ -130,93 +287,86 @@ export function createEnvelopeProcessor({
     return next;
   }
 
-  async function processIncoming(rawJson) {
-    let envelope;
-    try {
-      envelope = typeof rawJson === "string" ? JSON.parse(rawJson) : rawJson;
-    } catch (_) {
-      logger.w("Signaling", "Dropped malformed JSON envelope");
+  function parseBoundedEnvelope(rawInput, maxBytes) {
+    if (rawInput instanceof Uint8Array) {
+      if (rawInput.byteLength > maxBytes) return null;
+      try {
+        const obj = JSON.parse(utf8Decode(rawInput));
+        return isValidEnvelopeShape(obj) ? obj : null;
+      } catch (_) {
+        return null;
+      }
+    }
+    if (typeof rawInput === "string") {
+      if (utf8Encode(rawInput).byteLength > maxBytes) return null;
+      try {
+        const obj = JSON.parse(rawInput);
+        return isValidEnvelopeShape(obj) ? obj : null;
+      } catch (_) {
+        return null;
+      }
+    }
+    if (rawInput && typeof rawInput === "object") {
+      return isValidEnvelopeShape(rawInput) ? rawInput : null;
+    }
+    return null;
+  }
+
+  async function processIncomingE2ee(rawInput, peerCamera) {
+    const now = nowFn();
+    const rateKey = peerCamera.deviceId;
+    if (!rateLimiter.tryAcquire(rateKey, now)) return null;
+
+    const envelope = parseBoundedEnvelope(rawInput, MAX_MQTT_PAYLOAD_BYTES);
+    if (!envelope) {
+      rateLimiter.recordAuthFailure(rateKey, now);
       return null;
     }
-    if (!isValidEnvelopeShape(envelope)) {
-      logger.w("Signaling", "Dropped incomplete signaling envelope");
+    if (envelope.ts < now - TIMESTAMP_TOLERANCE_MS || envelope.ts > now + TIMESTAMP_TOLERANCE_MS) {
+      warnAuthThrottled(now, `Dropped envelope: timestamp out of 120s window (${envelope.ts})`);
       return null;
     }
 
     const identity = await getIdentity();
-    if (!identity || envelope.recipientId !== identity.deviceId) {
-      logger.w("Signaling", `Dropped envelope: recipientId mismatch (${envelope.recipientId})`);
+    if (!identity) return null;
+
+    const nonceKey = `${peerCamera.deviceId}|${envelope.n}`;
+    if (!reserveNonce(nonceKey, envelope.ts, now)) return null;
+
+    // 1. AES-256-GCM decrypt + AAD verify FIRST (~5µs): external attackers never reach ECDSA
+    const aad = buildE2eeAad(peerCamera.deviceId, identity.deviceId, envelope.ts, envelope.n);
+    let decryptedJson;
+    try {
+      const encKey = await deriveEcdhEncKey(
+        identity.ecdhPrivateKey,
+        peerCamera.publicKeyBase64,
+        peerCamera.deviceId,
+        identity.deviceId
+      );
+      const plainBytes = await decryptAesGcm(envelope.ct, envelope.iv, envelope.tag, encKey, aad);
+      decryptedJson = utf8Decode(plainBytes);
+    } catch (_) {
+      seenNonces.delete(nonceKey);
+      rateLimiter.recordAuthFailure(rateKey, now);
+      warnAuthThrottled(now, `E2EE GCM auth failed for ${peerCamera.deviceId}`);
       return null;
     }
 
-    const now = nowFn();
-    if (
-      envelope.timestamp <= 0 ||
-      envelope.timestamp < now - TIMESTAMP_TOLERANCE_MS ||
-      envelope.timestamp > now + TIMESTAMP_TOLERANCE_MS
-    ) {
-      logger.w("Signaling", `Dropped envelope: timestamp out of 120s window (${envelope.timestamp})`);
-      return null;
-    }
-
-    cleanExpiredNonces(now);
-    if (seenNonces.has(envelope.nonce)) {
-      logger.d("Signaling", `Dropped duplicate nonce ${envelope.nonce}`);
-      return null;
-    }
-    seenNonces.set(envelope.nonce, envelope.timestamp);
-
-    const pairedCam = await getPairedCamera(envelope.senderId);
-    const otp = getActivePairingOtp();
-
-    if (!pairedCam && !otp) {
-      seenNonces.delete(envelope.nonce);
-      logger.w("Signaling", `Dropped envelope from unauthorized sender: ${envelope.senderId}`);
-      return null;
-    }
-
-    let decryptedJson = null;
-    let usedOtpKey = false;
-
-    if (pairedCam) {
-      const sigOk = await verifyEnvelopeSignature(envelope, pairedCam.publicKeyBase64);
-      if (sigOk) {
-        try {
-          const ecdhKey = await deriveEcdhKey(identity.ecdhPrivateKey, pairedCam.publicKeyBase64);
-          const plainBytes = await decryptAesGcm(
-            envelope.ciphertext,
-            envelope.iv,
-            envelope.tag,
-            ecdhKey
-          );
-          decryptedJson = utf8Decode(plainBytes);
-        } catch (err) {
-          logger.w("Signaling", `ECDH decryption failed for ${envelope.senderId}: ${err.message}`);
-        }
-      } else {
-        logger.w("Signaling", `ECDSA signature invalid for paired sender ${envelope.senderId}`);
-      }
-    }
-
-    if (decryptedJson === null && otp) {
-      try {
-        const otpKey = await deriveOtpKey(otp);
-        const plainBytes = await decryptAesGcm(
-          envelope.ciphertext,
-          envelope.iv,
-          envelope.tag,
-          otpKey
-        );
-        decryptedJson = utf8Decode(plainBytes);
-        usedOtpKey = true;
-      } catch (_) {
-        decryptedJson = null;
-      }
-    }
-
-    if (decryptedJson === null) {
-      seenNonces.delete(envelope.nonce);
-      logger.w("Signaling", `Verification/decryption failed for ${envelope.senderId}`);
+    // 2. ECDSA P-256 verify SECOND over canonical delimited payload including iv & tag
+    const sigInput = buildE2eeSigInput(
+      peerCamera.deviceId,
+      identity.deviceId,
+      envelope.ts,
+      envelope.n,
+      envelope.iv,
+      envelope.ct,
+      envelope.tag
+    );
+    const sigOk = await verifyPayload(sigInput, envelope.sig, peerCamera.publicKeyBase64);
+    if (!sigOk) {
+      seenNonces.delete(nonceKey);
+      rateLimiter.recordAuthFailure(rateKey, now);
+      warnAuthThrottled(now, `E2EE ECDSA signature invalid for ${peerCamera.deviceId}`);
       return null;
     }
 
@@ -224,51 +374,175 @@ export function createEnvelopeProcessor({
     try {
       message = JSON.parse(decryptedJson);
     } catch (_) {
-      seenNonces.delete(envelope.nonce);
+      seenNonces.delete(nonceKey);
       return null;
     }
     if (!message || typeof message.type !== "string") {
-      seenNonces.delete(envelope.nonce);
+      seenNonces.delete(nonceKey);
+      return null;
+    }
+    if (message.type === "PAIR_REQUEST" || message.type === "PAIR_CONFIRM") {
+      seenNonces.delete(nonceKey);
+      warnAuthThrottled(now, `Dropped pairing message [${message.type}] on paired E2EE topic`);
       return null;
     }
 
-    if (usedOtpKey) {
-      const isConfirm = message.type === "PAIR_CONFIRM";
-      const isRequest = allowPairRequest && message.type === "PAIR_REQUEST";
-      if (!isConfirm && !isRequest) {
-        seenNonces.delete(envelope.nonce);
-        logger.w("Signaling", `Dropped non-handshake OTP message [${message.type}]`);
-        return null;
-      }
-      if (expectedOtpPeerId && envelope.senderId !== expectedOtpPeerId) {
-        seenNonces.delete(envelope.nonce);
-        logger.w("Signaling", `Dropped OTP handshake from unexpected peer ${envelope.senderId}`);
-        return null;
-      }
-      const claimedId = isConfirm ? message.paDeviceId : message.pbDeviceId;
-      const claimedPub = isConfirm ? message.paPublicKeyBase64 : message.pbPublicKeyBase64;
-      if (claimedId !== envelope.senderId) {
-        seenNonces.delete(envelope.nonce);
-        logger.w("Signaling", `Handshake dropped: deviceId mismatch (${envelope.senderId} != ${claimedId})`);
-        return null;
-      }
-      const popValid = claimedPub ? await verifyEnvelopeSignature(envelope, claimedPub) : false;
-      if (!popValid) {
-        seenNonces.delete(envelope.nonce);
-        logger.w("Signaling", `Handshake dropped: Proof-of-Possession failed for ${envelope.senderId}`);
-        return null;
-      }
+    rateLimiter.recordAuthSuccess(rateKey);
+    return { senderId: peerCamera.deviceId, message, usedOtpKey: false };
+  }
+
+  async function processIncomingPairConfirm(rawInput) {
+    const now = nowFn();
+    const ctx = getActivePairingContext();
+    if (!ctx) return null;
+
+    const rateKey = "pairing:confirm";
+    if (!rateLimiter.tryAcquire(rateKey, now)) return null;
+
+    const envelope = parseBoundedEnvelope(rawInput, MAX_PAIR_PAYLOAD_BYTES);
+    if (!envelope) {
+      rateLimiter.recordAuthFailure(rateKey, now);
+      return null;
+    }
+    if (envelope.ts < now - TIMESTAMP_TOLERANCE_MS || envelope.ts > now + TIMESTAMP_TOLERANCE_MS) {
+      return null;
     }
 
-    return { senderId: envelope.senderId, message, usedOtpKey };
+    const identity = await getIdentity();
+    if (!identity) return null;
+
+    const nonceKey = `pair-confirm|${envelope.n}`;
+    if (!reserveNonce(nonceKey, envelope.ts, now)) return null;
+
+    const aad = buildPairConfirmAad(ctx.expectedPaDeviceId, identity.deviceId, envelope.ts, envelope.n);
+    let decryptedJson;
+    try {
+      const otpConfirmKey = await deriveOtpConfirmKey(ctx.otp);
+      const plainBytes = await decryptAesGcm(envelope.ct, envelope.iv, envelope.tag, otpConfirmKey, aad);
+      decryptedJson = utf8Decode(plainBytes);
+    } catch (_) {
+      seenNonces.delete(nonceKey);
+      rateLimiter.recordAuthFailure(rateKey, now);
+      return null;
+    }
+
+    let message;
+    try {
+      message = JSON.parse(decryptedJson);
+    } catch (_) {
+      seenNonces.delete(nonceKey);
+      return null;
+    }
+    if (
+      !message ||
+      message.type !== "PAIR_CONFIRM" ||
+      message.paDeviceId !== ctx.expectedPaDeviceId ||
+      typeof message.paPublicKeyBase64 !== "string" ||
+      !message.paPublicKeyBase64
+    ) {
+      seenNonces.delete(nonceKey);
+      return null;
+    }
+
+    // Verify PA public key fingerprint against QR pkHash (defeats shared-link MitM)
+    let actualHash = "";
+    try {
+      actualHash = await computePublicKeyHash(message.paPublicKeyBase64);
+    } catch (_) {}
+    if (!constantTimeEquals(actualHash, ctx.expectedPaPkHash)) {
+      seenNonces.delete(nonceKey);
+      logger.w("Signaling", `PAIR_CONFIRM rejected: PA pkHash mismatch for ${ctx.expectedPaDeviceId}`);
+      return null;
+    }
+
+    // Proof-of-Possession ECDSA check
+    const sigInput = buildPairConfirmSigInput(
+      ctx.expectedPaDeviceId,
+      identity.deviceId,
+      envelope.ts,
+      envelope.n,
+      envelope.iv,
+      envelope.ct,
+      envelope.tag
+    );
+    const popOk = await verifyPayload(sigInput, envelope.sig, message.paPublicKeyBase64);
+    if (!popOk) {
+      seenNonces.delete(nonceKey);
+      logger.w("Signaling", `PAIR_CONFIRM dropped: PoP signature failed for ${ctx.expectedPaDeviceId}`);
+      return null;
+    }
+
+    rateLimiter.recordAuthSuccess(rateKey);
+    return { senderId: ctx.expectedPaDeviceId, message, usedOtpKey: true };
+  }
+
+  /**
+   * Used by cross-platform tests to validate PA-side PAIR_REQUEST verification parity.
+   */
+  async function processIncomingPairRequest(rawInput, otp, paDeviceId) {
+    const now = nowFn();
+    const envelope = parseBoundedEnvelope(rawInput, MAX_PAIR_PAYLOAD_BYTES);
+    if (!envelope) return null;
+    if (envelope.ts < now - TIMESTAMP_TOLERANCE_MS || envelope.ts > now + TIMESTAMP_TOLERANCE_MS) {
+      return null;
+    }
+    const nonceKey = `pair-req|${envelope.n}`;
+    if (!reserveNonce(nonceKey, envelope.ts, now)) return null;
+
+    const aad = buildPairReqAad(paDeviceId, envelope.ts, envelope.n);
+    let decryptedJson;
+    try {
+      const otpReqKey = await deriveOtpReqKey(otp);
+      const plainBytes = await decryptAesGcm(envelope.ct, envelope.iv, envelope.tag, otpReqKey, aad);
+      decryptedJson = utf8Decode(plainBytes);
+    } catch (_) {
+      seenNonces.delete(nonceKey);
+      return null;
+    }
+
+    let message;
+    try {
+      message = JSON.parse(decryptedJson);
+    } catch (_) {
+      seenNonces.delete(nonceKey);
+      return null;
+    }
+    if (
+      !message ||
+      message.type !== "PAIR_REQUEST" ||
+      typeof message.pbDeviceId !== "string" ||
+      !DEVICE_ID_REGEX.test(message.pbDeviceId) ||
+      !message.pbPublicKeyBase64
+    ) {
+      seenNonces.delete(nonceKey);
+      return null;
+    }
+
+    const sigInput = buildPairReqSigInput(
+      message.pbDeviceId,
+      paDeviceId,
+      envelope.ts,
+      envelope.n,
+      envelope.iv,
+      envelope.ct,
+      envelope.tag
+    );
+    const popOk = await verifyPayload(sigInput, envelope.sig, message.pbPublicKeyBase64);
+    if (!popOk) {
+      seenNonces.delete(nonceKey);
+      return null;
+    }
+    return { senderId: message.pbDeviceId, message, usedOtpKey: true };
   }
 
   return {
-    setActivePairingOtp,
-    getActivePairingOtp,
-    clearPairingOtp,
+    setActivePairingContext,
+    getActivePairingContext,
+    clearPairingContext,
     nextOfferTimestamp,
-    processIncoming,
+    processIncomingE2ee,
+    processIncomingPairConfirm,
+    processIncomingPairRequest,
     _seenNoncesSize: () => seenNonces.size
   };
 }
@@ -286,7 +560,6 @@ export function createSignalingClient({
 
   const processor = createEnvelopeProcessor({
     getIdentity: () => storage.getOrCreateIdentity(),
-    getPairedCamera: (id) => storage.getCamera(id),
     nowFn
   });
 
@@ -294,12 +567,18 @@ export function createSignalingClient({
   let clientGeneration = 0;
   let isListeningWanted = false;
   let isConnected = false;
-  let currentBrokerUrl = DEFAULT_BROKER_URL;
+  let preferredBrokerHint = null;
+  let activeBrokerUrl = DEFAULT_BROKER_URL;
   let reconnectTimer = null;
+  let rolloverTimer = null;
+  let lastSyncedDayBucket = null;
   let backoffMs = 2000;
   let connectPromise = null;
   let cancelPendingConnect = null;
   let hiddenAtMs = null;
+
+  const topicBindings = new Map(); // topic -> { kind: "e2ee", camera } | { kind: "pair_confirm" }
+  const subscribedTopics = new Set();
 
   function setConnected(val) {
     if (isConnected === val) return;
@@ -311,15 +590,32 @@ export function createSignalingClient({
     }
   }
 
-  function clearReconnectTimer() {
+  function clearTimers() {
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
     }
+    if (rolloverTimer) {
+      clearInterval(rolloverTimer);
+      rolloverTimer = null;
+    }
+  }
+
+  function ensureRolloverWatcher() {
+    if (rolloverTimer) return;
+    rolloverTimer = setInterval(() => {
+      if (!isListeningWanted || !isConnected) return;
+      const currentBucket = dayBucketFor(nowFn());
+      if (currentBucket !== lastSyncedDayBucket) {
+        logger.i("MQTT", `UTC day bucket rolled over (${lastSyncedDayBucket} -> ${currentBucket}); refreshing v2 topics`);
+        refreshSubscriptions().catch(() => {});
+      }
+    }, ROLLOVER_CHECK_INTERVAL_MS);
+    rolloverTimer.unref?.();
   }
 
   function abortInFlightAndCloseClient() {
-    clearReconnectTimer();
+    clearTimers();
     clientGeneration += 1;
     const cancel = cancelPendingConnect;
     cancelPendingConnect = null;
@@ -331,6 +627,7 @@ export function createSignalingClient({
     }
     const client = activeClient;
     activeClient = null;
+    subscribedTopics.clear();
     setConnected(false);
     if (client) {
       try {
@@ -352,9 +649,262 @@ export function createSignalingClient({
     }, wait);
   }
 
+  async function computeDesiredBindings(nowMs) {
+    const desired = new Map();
+    const identity = await storage.getOrCreateIdentity();
+    const cameras = await storage.listCameras();
+
+    for (const cam of cameras) {
+      try {
+        const mailboxKey = await derivePairMailboxKey(identity.ecdhPrivateKey, cam.publicKeyBase64);
+        const topics = await derivePairedRxTopicsWindow(mailboxKey, identity.deviceId, nowMs);
+        for (const t of topics) {
+          desired.set(t, { kind: "e2ee", camera: cam });
+        }
+      } catch (err) {
+        logger.w("MQTT", `Failed deriving v2 topics for camera ${cam.deviceId}: ${err.message}`);
+      }
+    }
+
+    const pairing = processor.getActivePairingContext();
+    if (pairing) {
+      const pairTopicKey = await derivePairTopicKey(pairing.otp);
+      const pbTopic = await derivePairPbRxTopic(pairTopicKey, pairing.expectedPaDeviceId, identity.deviceId);
+      desired.set(pbTopic, { kind: "pair_confirm" });
+    }
+    return desired;
+  }
+
+  async function syncSubscriptionsOnClient(client, gen) {
+    if (!client || gen !== clientGeneration || !isClientHealthy(client)) return false;
+    const nowMs = nowFn();
+    const desired = await computeDesiredBindings(nowMs);
+    if (gen !== clientGeneration) return false;
+
+    lastSyncedDayBucket = dayBucketFor(nowMs);
+    topicBindings.clear();
+    for (const [t, b] of desired.entries()) {
+      topicBindings.set(t, b);
+    }
+
+    const toUnsub = Array.from(subscribedTopics).filter((t) => !desired.has(t));
+    const toSub = Array.from(desired.keys()).filter((t) => !subscribedTopics.has(t));
+
+    if (toUnsub.length > 0 && typeof client.unsubscribe === "function") {
+      await new Promise((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            resolve();
+          }
+        };
+        const timer = setTimeout(done, 4000);
+        try {
+          client.unsubscribe(toUnsub, done);
+        } catch (_) {
+          done();
+        }
+      });
+      for (const t of toUnsub) subscribedTopics.delete(t);
+    }
+
+    if (toSub.length === 0) return true;
+
+    const ok = await new Promise((resolve) => {
+      let settled = false;
+      const done = (val) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(val);
+        }
+      };
+      const timer = setTimeout(() => {
+        logger.w("MQTT", `Subscribe timed out after 5000ms (${toSub.length} topics)`);
+        done(false);
+      }, 5000);
+      try {
+        client.subscribe(toSub, { qos: 1 }, (err) => {
+          if (err) {
+            logger.e("MQTT", `Subscribe failed (${toSub.length} topics): ${err.message}`);
+            done(false);
+          } else {
+            for (const t of toSub) subscribedTopics.add(t);
+            done(true);
+          }
+        });
+      } catch (err) {
+        logger.e("MQTT", `Subscribe threw: ${err.message}`);
+        done(false);
+      }
+    });
+    if (ok) {
+      logger.i("MQTT", `Synced ${subscribedTopics.size} opaque v2 topic subscriptions (gen=${gen})`);
+    }
+    return ok;
+  }
+
+  async function refreshSubscriptions() {
+    if (!activeClient || !isConnected || !isClientHealthy(activeClient)) return false;
+    return syncSubscriptionsOnClient(activeClient, clientGeneration);
+  }
+
+  async function attemptSingleBrokerConnect(brokerUrl, gen, timeoutMs, connectImpl) {
+    const clientId = generateOpaqueClientId();
+    logger.i("MQTT", `Connecting to ${brokerUrl} (gen=${gen})`);
+
+    return await new Promise((resolve) => {
+      let settled = false;
+      let hasEverConnected = false;
+      let client = null;
+      let timeoutId = null;
+
+      const finish = (ok) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timeoutId);
+          if (cancelPendingConnect === cancel) {
+            cancelPendingConnect = null;
+          }
+          resolve(ok);
+        }
+      };
+
+      const cancel = () => {
+        if (client) {
+          try {
+            client.end(true);
+          } catch (_) {}
+        }
+        finish(false);
+      };
+      cancelPendingConnect = cancel;
+
+      if (!isListeningWanted || gen !== clientGeneration) {
+        finish(false);
+        return;
+      }
+
+      client = connectImpl(brokerUrl, {
+        clientId,
+        protocolVersion: 4,
+        clean: true,
+        keepalive: APP_CONFIG.signaling.keepAliveSec,
+        reconnectPeriod: 0,
+        connectTimeout: Math.max(1000, timeoutMs - 500),
+        timerVariant: "native"
+      });
+
+      timeoutId = setTimeout(() => {
+        if (!settled) {
+          if (gen === clientGeneration) {
+            logger.w("MQTT", `Connection timeout on ${brokerUrl} (gen=${gen})`);
+            setConnected(false);
+          }
+          try {
+            client.end(true);
+          } catch (_) {}
+          finish(false);
+        }
+      }, timeoutMs);
+
+      client.on("connect", async () => {
+        if (gen !== clientGeneration) {
+          try {
+            client.end(true);
+          } catch (_) {}
+          finish(false);
+          return;
+        }
+        hasEverConnected = true;
+        backoffMs = 2000;
+        activeClient = client;
+        activeBrokerUrl = brokerUrl;
+        subscribedTopics.clear();
+
+        const subOk = await syncSubscriptionsOnClient(client, gen);
+        if (!subOk || gen !== clientGeneration) {
+          try {
+            client.end(true);
+          } catch (_) {}
+          if (activeClient === client) activeClient = null;
+          setConnected(false);
+          finish(false);
+          return;
+        }
+
+        setConnected(true);
+        ensureRolloverWatcher();
+        finish(true);
+      });
+
+      client.on("message", (topic, payload) => {
+        if (gen !== clientGeneration) return;
+        const binding = topicBindings.get(topic);
+        if (!binding) return;
+
+        const rawBytes =
+          typeof payload === "string"
+            ? utf8Encode(payload)
+            : payload instanceof Uint8Array
+              ? payload
+              : new Uint8Array(payload);
+        if (rawBytes.byteLength > MAX_MQTT_PAYLOAD_BYTES) return;
+
+        const promise =
+          binding.kind === "pair_confirm"
+            ? processor.processIncomingPairConfirm(rawBytes)
+            : processor.processIncomingE2ee(rawBytes, binding.camera);
+
+        promise
+          .then((res) => {
+            if (!res) return;
+            for (const cb of listeners) {
+              try {
+                cb(res);
+              } catch (_) {}
+            }
+          })
+          .catch((err) => {
+            logger.e("MQTT", `Message handler error: ${err.message}`);
+          });
+      });
+
+      const handleDrop = (reason) => {
+        if (gen !== clientGeneration) {
+          finish(false);
+          return;
+        }
+        if (activeClient === client) {
+          activeClient = null;
+          subscribedTopics.clear();
+        }
+        setConnected(false);
+        if (!settled) {
+          logger.w("MQTT", `Connect failed on ${brokerUrl} (${reason}, gen=${gen})`);
+          finish(false);
+        } else if (hasEverConnected) {
+          logger.w("MQTT", `Disconnected from ${brokerUrl} (${reason}, gen=${gen})`);
+          if (isListeningWanted) {
+            scheduleReconnect();
+          }
+        }
+      };
+
+      client.on("error", (err) => handleDrop(err?.message || "error"));
+      client.on("close", () => handleDrop("close"));
+      client.on("offline", () => handleDrop("offline"));
+    });
+  }
+
   async function connectInternal(timeoutMs = connectTimeoutMs) {
     if (!isListeningWanted) return false;
-    if (isConnected && isClientHealthy(activeClient)) return true;
+    if (isConnected && isClientHealthy(activeClient)) {
+      await refreshSubscriptions();
+      return true;
+    }
     if (activeClient && !isClientHealthy(activeClient)) {
       logger.w("MQTT", "Detected stale/unhealthy MQTT socket; resetting before connect");
       abortInFlightAndCloseClient();
@@ -368,150 +918,24 @@ export function createSignalingClient({
 
     const gen = ++clientGeneration;
     const myPromise = (async () => {
-      const identity = await storage.getOrCreateIdentity();
+      await storage.getOrCreateIdentity();
       if (!isListeningWanted || gen !== clientGeneration) return false;
-      const topic = `${SIGNALING_TOPIC_PREFIX}/${identity.deviceId}/rx`;
 
       if (activeClient) {
         try {
           activeClient.end(true);
         } catch (_) {}
         activeClient = null;
+        subscribedTopics.clear();
       }
 
-      const clientId = `cammonitor-web-${randomHex(4)}`;
-      logger.i("MQTT", `Connecting to ${currentBrokerUrl} (gen=${gen}, topic=${topic})`);
-
-      return await new Promise((resolve) => {
-        let settled = false;
-        let hasEverConnected = false;
-        let client = null;
-        let timeoutId = null;
-
-        const finish = (ok) => {
-          if (!settled) {
-            settled = true;
-            clearTimeout(timeoutId);
-            if (cancelPendingConnect === cancel) {
-              cancelPendingConnect = null;
-            }
-            resolve(ok);
-          }
-        };
-
-        const cancel = () => {
-          if (client) {
-            try {
-              client.end(true);
-            } catch (_) {}
-          }
-          finish(false);
-        };
-        cancelPendingConnect = cancel;
-
-        if (!isListeningWanted || gen !== clientGeneration) {
-          finish(false);
-          return;
-        }
-
-        client = connectImpl(currentBrokerUrl, {
-          clientId,
-          protocolVersion: 4,
-          clean: true,
-          keepalive: APP_CONFIG.signaling.keepAliveSec,
-          reconnectPeriod: 0,
-          connectTimeout: Math.max(1000, timeoutMs - 500),
-          // Avoid mqtt.js worker-timers cross-realm performance.timeOrigin drift after mobile sleep/Doze
-          timerVariant: "native"
-        });
-
-        timeoutId = setTimeout(() => {
-          if (!settled) {
-            if (gen === clientGeneration) {
-              logger.w("MQTT", `Connection timeout (gen=${gen})`);
-              setConnected(false);
-            }
-            try {
-              client.end(true);
-            } catch (_) {}
-            finish(false);
-          }
-        }, timeoutMs);
-
-        client.on("connect", () => {
-          if (gen !== clientGeneration) {
-            try {
-              client.end(true);
-            } catch (_) {}
-            finish(false);
-            return;
-          }
-          hasEverConnected = true;
-          backoffMs = 2000;
-          client.subscribe(topic, { qos: 1 }, (err) => {
-            if (gen !== clientGeneration) {
-              try {
-                client.end(true);
-              } catch (_) {}
-              finish(false);
-              return;
-            }
-            if (err) {
-              logger.e("MQTT", `Subscribe failed on ${topic}: ${err.message}`);
-              try {
-                client.end(true);
-              } catch (_) {}
-              setConnected(false);
-              finish(false);
-              return;
-            }
-            activeClient = client;
-            setConnected(true);
-            logger.i("MQTT", `Subscribed to ${topic} (gen=${gen})`);
-            finish(true);
-          });
-        });
-
-        client.on("message", (_t, payload) => {
-          if (gen !== clientGeneration) return;
-          const str = typeof payload === "string" ? payload : utf8Decode(new Uint8Array(payload));
-          processor
-            .processIncoming(str)
-            .then((res) => {
-              if (!res) return;
-              for (const cb of listeners) {
-                try {
-                  cb(res);
-                } catch (_) {}
-              }
-            })
-            .catch((err) => {
-              logger.e("MQTT", `Message handler error: ${err.message}`);
-            });
-        });
-
-        const handleDrop = (reason) => {
-          if (gen !== clientGeneration) {
-            finish(false);
-            return;
-          }
-          if (activeClient === client) activeClient = null;
-          setConnected(false);
-          if (!settled) {
-            logger.w("MQTT", `Connect failed (${reason}, gen=${gen})`);
-            finish(false);
-          } else if (hasEverConnected) {
-            logger.w("MQTT", `Disconnected (${reason}, gen=${gen})`);
-          }
-          if (isListeningWanted) {
-            scheduleReconnect();
-          }
-        };
-
-        client.on("error", (err) => handleDrop(err?.message || "error"));
-        client.on("close", () => handleDrop("close"));
-        client.on("offline", () => handleDrop("offline"));
-      });
+      const candidates = resolveBrokerOrder(preferredBrokerHint);
+      for (const brokerUrl of candidates) {
+        if (!isListeningWanted || gen !== clientGeneration) return false;
+        const ok = await attemptSingleBrokerConnect(brokerUrl, gen, timeoutMs, connectImpl);
+        if (ok) return true;
+      }
+      return false;
     })();
 
     connectPromise = myPromise;
@@ -538,29 +962,82 @@ export function createSignalingClient({
         }
       };
       const timer = setTimeout(() => {
-        logger.w("MQTT", `Publish timed out after ${publishTimeoutMs}ms on ${targetTopic}; treating socket as dead`);
+        logger.w("MQTT", `Publish timed out after ${publishTimeoutMs}ms; treating socket as dead`);
         done({ ok: false, timedOut: true, reason: "timeout" });
       }, publishTimeoutMs);
 
       try {
         client.publish(targetTopic, payloadStr, { qos: 1 }, (err) => {
           if (err) {
-            logger.w("MQTT", `Publish failed to ${targetTopic}: ${err.message}`);
+            logger.w("MQTT", `Publish failed: ${err.message}`);
             done({ ok: false, timedOut: false, reason: err.message || "error" });
           } else {
             done({ ok: true, timedOut: false });
           }
         });
       } catch (err) {
-        logger.w("MQTT", `Publish threw for ${targetTopic}: ${err.message}`);
+        logger.w("MQTT", `Publish threw: ${err.message}`);
         done({ ok: false, timedOut: false, reason: err.message || "throw" });
       }
     });
   }
 
+  async function publishWithRecovery(targetTopic, payloadStr, label) {
+    let connected = await ensureConnected(7000);
+    if (!connected) {
+      logger.w("MQTT", `Initial connect failed before sending ${label}; forcing fresh reconnect`);
+      connected = await forceReconnect(preferredBrokerHint, 5000);
+    }
+    if (!connected || !activeClient) {
+      logger.w("MQTT", `Cannot send ${label}: not connected`);
+      return false;
+    }
+
+    const first = await publishOnce(activeClient, targetTopic, payloadStr);
+    if (first.ok) return true;
+
+    logger.w("MQTT", `Reconnecting MQTT after ${label} publish failure (${first.reason})`);
+    const recovered = await forceReconnect(activeBrokerUrl, 5000);
+    if (!recovered || !activeClient) return false;
+    const retry = await publishOnce(activeClient, targetTopic, payloadStr);
+    return retry.ok;
+  }
+
+  async function ensureConnected(timeoutMs = 7000) {
+    if (isConnected && isClientHealthy(activeClient)) return true;
+    isListeningWanted = true;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    const ok = await connectInternal(timeoutMs);
+    if (ok && isConnected && isClientHealthy(activeClient)) return true;
+    if (connectPromise) {
+      abortInFlightAndCloseClient();
+    }
+    return false;
+  }
+
+  async function forceReconnect(brokerHint = null, timeoutMs = connectTimeoutMs) {
+    if (brokerHint) {
+      preferredBrokerHint = resolveBrokerUrl(brokerHint);
+    }
+    abortInFlightAndCloseClient();
+    isListeningWanted = true;
+    backoffMs = 2000;
+    const ok = await connectInternal(timeoutMs);
+    if (!ok && isListeningWanted) {
+      scheduleReconnect();
+    }
+    return ok;
+  }
+
   return {
-    setActivePairingOtp: processor.setActivePairingOtp,
-    clearPairingOtp: processor.clearPairingOtp,
+    setActivePairingContext: processor.setActivePairingContext,
+    clearPairingContext: processor.clearPairingContext,
+    refreshSubscriptions,
+    getActiveBrokerUrl: () => activeBrokerUrl,
+    getActiveBrokerHost: () => extractBrokerHost(activeBrokerUrl),
     onMessage(cb) {
       listeners.add(cb);
       return () => listeners.delete(cb);
@@ -571,86 +1048,75 @@ export function createSignalingClient({
     },
     isConnected: () => isConnected && isClientHealthy(activeClient),
     async startListening(brokerHint = null, { forceFresh = false } = {}) {
-      const nextUrl = resolveBrokerUrl(brokerHint);
-      if (forceFresh || (nextUrl !== currentBrokerUrl && (activeClient || connectPromise))) {
+      const explicitUrl = brokerHint ? resolveBrokerUrl(brokerHint) : null;
+      const shouldSwitchBroker = explicitUrl !== null && explicitUrl !== activeBrokerUrl;
+      if (forceFresh || (shouldSwitchBroker && (activeClient || connectPromise))) {
         abortInFlightAndCloseClient();
       }
-      currentBrokerUrl = nextUrl;
+      if (explicitUrl) {
+        preferredBrokerHint = explicitUrl;
+      } else if (!preferredBrokerHint) {
+        preferredBrokerHint = DEFAULT_BROKER_URL;
+      }
       isListeningWanted = true;
       backoffMs = 2000;
-      clearReconnectTimer();
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       const ok = await connectInternal();
       if (!ok && isListeningWanted) {
         scheduleReconnect();
       }
       return ok;
     },
-    async forceReconnect(brokerHint = null, timeoutMs = connectTimeoutMs) {
-      const nextUrl = brokerHint ? resolveBrokerUrl(brokerHint) : currentBrokerUrl;
-      abortInFlightAndCloseClient();
-      currentBrokerUrl = nextUrl;
-      isListeningWanted = true;
-      backoffMs = 2000;
-      const ok = await connectInternal(timeoutMs);
-      if (!ok && isListeningWanted) {
-        scheduleReconnect();
-      }
-      return ok;
-    },
+    forceReconnect,
     async stopListening() {
       isListeningWanted = false;
       abortInFlightAndCloseClient();
       logger.i("MQTT", "Stopped MQTT signaling");
     },
-    async ensureConnected(timeoutMs = 7000) {
-      if (isConnected && isClientHealthy(activeClient)) return true;
-      isListeningWanted = true;
-      clearReconnectTimer();
-      const ok = await connectInternal(timeoutMs);
-      if (ok && isConnected && isClientHealthy(activeClient)) return true;
-      // Cancel any wedged/timed-out attempt before caller retries
-      if (connectPromise) {
-        abortInFlightAndCloseClient();
-      }
-      return false;
-    },
-    async sendSignalingMessage(recipientId, messageObj, keyBytes, { isOffer = false } = {}) {
-      let connected = await this.ensureConnected(7000);
-      if (!connected) {
-        logger.w("MQTT", `Initial connect failed before sending ${messageObj.type}; forcing fresh reconnect`);
-        connected = await this.forceReconnect(null, 5000);
-      }
-      if (!connected || !activeClient) {
-        logger.w("MQTT", `Cannot send ${messageObj.type} to ${recipientId}: not connected`);
-        return false;
-      }
+    ensureConnected,
+    async sendPairedMessage(camera, messageObj, { isOffer = false } = {}) {
       const identity = await storage.getOrCreateIdentity();
-      const timestamp = isOffer ? processor.nextOfferTimestamp(recipientId) : nowFn();
-      const envelope = await createEnvelope({
+      const encKey = await deriveEcdhEncKey(
+        identity.ecdhPrivateKey,
+        camera.publicKeyBase64,
+        identity.deviceId,
+        camera.deviceId
+      );
+      const mailboxKey = await derivePairMailboxKey(identity.ecdhPrivateKey, camera.publicKeyBase64);
+      const timestamp = isOffer ? processor.nextOfferTimestamp(camera.deviceId) : nowFn();
+      const targetTopic = await derivePairedRxTopic(mailboxKey, camera.deviceId, dayBucketFor(timestamp));
+      const envelope = await createE2eeEnvelope({
         senderId: identity.deviceId,
-        recipientId,
+        recipientId: camera.deviceId,
         plaintextJson: JSON.stringify(messageObj),
-        keyBytes,
+        encKey,
         ecdsaPrivateKey: identity.ecdsaPrivateKey,
         timestamp
       });
-      const targetTopic = `${SIGNALING_TOPIC_PREFIX}/${recipientId}/rx`;
-      const payloadStr = JSON.stringify(envelope);
-
-      const first = await publishOnce(activeClient, targetTopic, payloadStr);
-      if (first.ok) return true;
-
-      // Socket died or QoS-1 PUBACK timed out — tear down zombie socket and retry once cleanly
-      logger.w("MQTT", `Reconnecting MQTT after ${messageObj.type} publish failure (${first.reason})`);
-      const recovered = await this.forceReconnect(null, 5000);
-      if (!recovered || !activeClient) return false;
-      const retry = await publishOnce(activeClient, targetTopic, payloadStr);
-      return retry.ok;
+      return publishWithRecovery(targetTopic, JSON.stringify(envelope), messageObj.type);
+    },
+    async sendPairRequest(paDeviceId, otp, messageObj) {
+      const identity = await storage.getOrCreateIdentity();
+      const otpReqKey = await deriveOtpReqKey(otp);
+      const pairTopicKey = await derivePairTopicKey(otp);
+      const targetTopic = await derivePairPaRxTopic(pairTopicKey, paDeviceId);
+      const envelope = await createPairRequestEnvelope({
+        pbDeviceId: identity.deviceId,
+        paDeviceId,
+        plaintextJson: JSON.stringify(messageObj),
+        otpReqKey,
+        ecdsaPrivateKey: identity.ecdsaPrivateKey,
+        timestamp: nowFn()
+      });
+      return publishWithRecovery(targetTopic, JSON.stringify(envelope), "PAIR_REQUEST");
     },
     handleNetworkOnline() {
       if (isListeningWanted && (!isConnected || !isClientHealthy(activeClient))) {
         backoffMs = 2000;
-        this.forceReconnect().catch(() => {});
+        forceReconnect().catch(() => {});
       }
     },
     handlePageHidden() {
@@ -665,7 +1131,7 @@ export function createSignalingClient({
       if (!isListeningWanted) return;
       if (!isConnected || !isClientHealthy(activeClient) || hiddenDur >= hiddenRefreshMs) {
         logger.i("MQTT", `Refreshing MQTT connection on page visible (hidden=${hiddenDur}ms, connected=${isConnected})`);
-        this.forceReconnect().catch(() => {});
+        forceReconnect().catch(() => {});
       }
     }
   };

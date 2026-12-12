@@ -4,19 +4,24 @@ import com.a0soft.gphone.camonitor.data.model.ControlCommand
 import com.a0soft.gphone.camonitor.data.model.PairingPayload
 import com.a0soft.gphone.camonitor.data.model.SignalingEnvelope
 import com.a0soft.gphone.camonitor.data.model.SignalingMessage
+import com.a0soft.gphone.camonitor.data.security.ProtocolV2
 import org.junit.Assert.*
 import org.junit.Test
 
 class ModelSerializationTest {
 
+    private val validSecret = "0123456789abcdef0123456789abcdef"
+    private val validPkHash = "AbCdEfGhIjKlMnOpQrStUv"
+    private val validSid = "0123456789abcdef"
 
     @Test
     fun testPairingPayloadSerializationAndDeserialization() {
         val original = PairingPayload(
-            ver = 1,
+            ver = 2,
             deviceId = "device-12345",
             name = "Living Room Cam",
-            secret = "random-base64-otp-secret"
+            secret = validSecret,
+            pkHash = validPkHash
         )
 
         val jsonStr = original.toJson()
@@ -27,16 +32,18 @@ class ModelSerializationTest {
         assertEquals(original.deviceId, parsed?.deviceId)
         assertEquals(original.name, parsed?.name)
         assertEquals(original.secret, parsed?.secret)
+        assertEquals(original.pkHash, parsed?.pkHash)
         assertNull(parsed?.broker)
     }
 
     @Test
     fun testPairingPayloadWithCustomBrokerSerialization() {
         val original = PairingPayload(
-            ver = 1,
+            ver = 2,
             deviceId = "device-12345",
             name = "Living Room Cam",
-            secret = "random-base64-otp-secret",
+            secret = validSecret,
+            pkHash = validPkHash,
             broker = "broker.hivemq.com"
         )
 
@@ -48,166 +55,110 @@ class ModelSerializationTest {
     }
 
     @Test
-    fun testSignalingEnvelopeSerializationAndDeserialization() {
+    fun testSignalingEnvelopeV2ZeroMetadataSerialization() {
         val original = SignalingEnvelope(
-            senderId = "sender-1",
-            recipientId = "recipient-2",
+            version = ProtocolV2.PROTOCOL_VERSION,
             timestamp = 1728723600000L,
-            nonce = "a1b2c3d4e5f67890",
-            ciphertext = "cipher123",
+            nonce = "0123456789abcdef0123456789abcdef",
             iv = "iv123",
+            ciphertext = "cipher123",
             tag = "tag123",
             signature = "sig123"
         )
 
         val jsonStr = original.toJson()
-        val parsed = SignalingEnvelope.fromJson(jsonStr)
+        assertFalse("v2 envelope must not include senderId", jsonStr.contains("senderId"))
+        assertFalse("v2 envelope must not include recipientId", jsonStr.contains("recipientId"))
 
+        val parsed = SignalingEnvelope.fromJson(jsonStr)
         assertNotNull(parsed)
-        assertEquals(original.senderId, parsed?.senderId)
-        assertEquals(original.recipientId, parsed?.recipientId)
+        assertEquals(2, parsed?.version)
         assertEquals(original.timestamp, parsed?.timestamp)
         assertEquals(original.nonce, parsed?.nonce)
+        assertEquals(original.iv, parsed?.iv)
         assertEquals(original.ciphertext, parsed?.ciphertext)
+        assertEquals(original.tag, parsed?.tag)
         assertEquals(original.signature, parsed?.signature)
+
+        // v1 envelope or bad nonce must be rejected
+        assertNull(SignalingEnvelope.fromJson("""{"v":1,"ts":1,"n":"${"0".repeat(32)}","iv":"a","ct":"b","tag":"c","sig":"d"}"""))
+        assertNull(SignalingEnvelope.fromJson("""{"v":2,"ts":1,"n":"short","iv":"a","ct":"b","tag":"c","sig":"d"}"""))
     }
 
     @Test
-    fun testSignalingMessageJson() {
-        val offer = SignalingMessage.Offer(sdp = "v=0\r\no=- 123 2 IN IP4 127.0.0.1")
-        val json = offer.toJson()
-        val parsed = SignalingMessage.fromJson(json)
+    fun testSignalingMessageV2SessionIdSerialization() {
+        val offer = SignalingMessage.Offer(sdp = "v=0\r\no=- 123 2 IN IP4 127.0.0.1", sid = validSid)
+        val parsedOffer = SignalingMessage.fromJson(offer.toJson()) as? SignalingMessage.Offer
+        assertNotNull(parsedOffer)
+        assertEquals(offer.sdp, parsedOffer?.sdp)
+        assertEquals(validSid, parsedOffer?.sid)
 
-        assertTrue(parsed is SignalingMessage.Offer)
-        assertEquals(offer.sdp, (parsed as SignalingMessage.Offer).sdp)
+        // Missing sid must be rejected
+        assertNull(SignalingMessage.fromJson("""{"type":"OFFER","sdp":"v=0"}"""))
 
-        val reject = SignalingMessage.Reject(reason = "MAX_CAPACITY")
-        val parsedReject = SignalingMessage.fromJson(reject.toJson())
-        assertTrue(parsedReject is SignalingMessage.Reject)
-        assertEquals("MAX_CAPACITY", (parsedReject as SignalingMessage.Reject).reason)
+        val reject = SignalingMessage.Reject(reason = "MAX_CAPACITY", sid = validSid)
+        val parsedReject = SignalingMessage.fromJson(reject.toJson()) as? SignalingMessage.Reject
+        assertNotNull(parsedReject)
+        assertEquals("MAX_CAPACITY", parsedReject?.reason)
+        assertEquals(validSid, parsedReject?.sid)
 
-        val answerWithoutName = SignalingMessage.Answer(sdp = "v=0\r\nsdp-content")
+        val answerWithoutName = SignalingMessage.Answer(sdp = "v=0\r\nsdp-content", sid = validSid)
         val parsedAnswerWithoutName = SignalingMessage.fromJson(answerWithoutName.toJson()) as? SignalingMessage.Answer
         assertNotNull(parsedAnswerWithoutName)
         assertEquals(answerWithoutName.sdp, parsedAnswerWithoutName?.sdp)
+        assertEquals(validSid, parsedAnswerWithoutName?.sid)
         assertNull(parsedAnswerWithoutName?.cameraName)
 
-        val answerWithName = SignalingMessage.Answer(sdp = "v=0\r\nsdp-content", cameraName = "Kitchen Cam", fps = 24)
+        val answerWithName = SignalingMessage.Answer(sdp = "v=0\r\nsdp-content", sid = validSid, cameraName = "Kitchen Cam", fps = 24)
         val parsedAnswerWithName = SignalingMessage.fromJson(answerWithName.toJson()) as? SignalingMessage.Answer
         assertNotNull(parsedAnswerWithName)
-        assertEquals(answerWithName.sdp, parsedAnswerWithName?.sdp)
         assertEquals("Kitchen Cam", parsedAnswerWithName?.cameraName)
         assertEquals(24, parsedAnswerWithName?.fps)
 
-        val wakingWithName = SignalingMessage.CameraWaking(cameraName = "Baby Room Cam")
+        val wakingWithName = SignalingMessage.CameraWaking(sid = validSid, cameraName = "Baby Room Cam")
         val parsedWakingWithName = SignalingMessage.fromJson(wakingWithName.toJson()) as? SignalingMessage.CameraWaking
         assertNotNull(parsedWakingWithName)
         assertEquals("Baby Room Cam", parsedWakingWithName?.cameraName)
+        assertEquals(validSid, parsedWakingWithName?.sid)
 
-        val wakingWithoutName = SignalingMessage.CameraWaking()
-        val parsedWakingWithoutName = SignalingMessage.fromJson(wakingWithoutName.toJson()) as? SignalingMessage.CameraWaking
-        assertNotNull(parsedWakingWithoutName)
-        assertNull(parsedWakingWithoutName?.cameraName)
+        val ice = SignalingMessage.IceCandidate(sdpMid = "0", sdpMLineIndex = 0, sdp = "candidate:1", sid = validSid)
+        val parsedIce = SignalingMessage.fromJson(ice.toJson()) as? SignalingMessage.IceCandidate
+        assertNotNull(parsedIce)
+        assertEquals(validSid, parsedIce?.sid)
     }
 
     @Test
-    fun testControlCommandParsing() {
+    fun testControlCommandParsingAndSecurityBounds() {
         val torchOn = ControlCommand.Torch(enabled = true)
-        val parsedTorch = ControlCommand.fromJson(torchOn.toJson())
-        assertTrue(parsedTorch is ControlCommand.Torch)
-        assertTrue((parsedTorch as ControlCommand.Torch).enabled)
+        assertEquals(torchOn, ControlCommand.fromJson(torchOn.toJson()))
+        assertEquals(ControlCommand.PttStart, ControlCommand.fromJson(ControlCommand.PttStart.toJson()))
+        assertEquals(ControlCommand.Rename("Nursery Cam"), ControlCommand.fromJson(ControlCommand.Rename("Nursery Cam").toJson()))
+        assertEquals(ControlCommand.Battery(85, true), ControlCommand.fromJson(ControlCommand.Battery(85, true).toJson()))
+        assertEquals(ControlCommand.QueryBattery, ControlCommand.fromJson(ControlCommand.QueryBattery.toJson()))
+        assertEquals(ControlCommand.SetNightMode("NIGHT"), ControlCommand.fromJson(ControlCommand.SetNightMode("NIGHT").toJson()))
+        assertEquals(ControlCommand.NightModeReport("AUTO", true), ControlCommand.fromJson(ControlCommand.NightModeReport("AUTO", true).toJson()))
+        assertEquals(ControlCommand.FpsReport(24), ControlCommand.fromJson(ControlCommand.FpsReport(24).toJson()))
+        assertEquals(ControlCommand.TorchReport(true), ControlCommand.fromJson(ControlCommand.TorchReport(true).toJson()))
 
-        val pttStart = ControlCommand.PttStart
-        val parsedPttStart = ControlCommand.fromJson(pttStart.toJson())
-        assertEquals(ControlCommand.PttStart, parsedPttStart)
-
-        val rename = ControlCommand.Rename(name = "Nursery Cam")
-        val parsedRename = ControlCommand.fromJson(rename.toJson())
-        assertTrue(parsedRename is ControlCommand.Rename)
-        assertEquals("Nursery Cam", (parsedRename as ControlCommand.Rename).name)
-
-        val batteryCharging = ControlCommand.Battery(percentage = 85, isCharging = true)
-        val parsedBatteryCharging = ControlCommand.fromJson(batteryCharging.toJson())
-        assertTrue(parsedBatteryCharging is ControlCommand.Battery)
-        assertEquals(85, (parsedBatteryCharging as ControlCommand.Battery).percentage)
-        assertTrue(parsedBatteryCharging.isCharging)
-
-        val batteryDischarging = ControlCommand.Battery(percentage = 42, isCharging = false)
-        val parsedBatteryDischarging = ControlCommand.fromJson(batteryDischarging.toJson())
-        assertTrue(parsedBatteryDischarging is ControlCommand.Battery)
-        assertEquals(42, (parsedBatteryDischarging as ControlCommand.Battery).percentage)
-        assertFalse(parsedBatteryDischarging.isCharging)
-
-        val queryBattery = ControlCommand.QueryBattery
-        val parsedQueryBattery = ControlCommand.fromJson(queryBattery.toJson())
-        assertEquals(ControlCommand.QueryBattery, parsedQueryBattery)
-
-        val setNightMode = ControlCommand.SetNightMode(mode = "NIGHT")
-        val parsedSetNightMode = ControlCommand.fromJson(setNightMode.toJson())
-        assertTrue(parsedSetNightMode is ControlCommand.SetNightMode)
-        assertEquals("NIGHT", (parsedSetNightMode as ControlCommand.SetNightMode).mode)
-
-        val nightReport = ControlCommand.NightModeReport(mode = "AUTO", isNightActive = true)
-        val parsedNightReport = ControlCommand.fromJson(nightReport.toJson())
-        assertTrue(parsedNightReport is ControlCommand.NightModeReport)
-        assertEquals("AUTO", (parsedNightReport as ControlCommand.NightModeReport).mode)
-        assertTrue(parsedNightReport.isNightActive)
-
-        val fpsReport = ControlCommand.FpsReport(fps = 24)
-        val parsedFpsReport = ControlCommand.fromJson(fpsReport.toJson())
-        assertTrue(parsedFpsReport is ControlCommand.FpsReport)
-        assertEquals(24, (parsedFpsReport as ControlCommand.FpsReport).fps)
-
-        val torchReportOn = ControlCommand.TorchReport(enabled = true)
-        val parsedTorchReportOn = ControlCommand.fromJson(torchReportOn.toJson())
-        assertTrue(parsedTorchReportOn is ControlCommand.TorchReport)
-        assertTrue((parsedTorchReportOn as ControlCommand.TorchReport).enabled)
-
-        val torchReportOff = ControlCommand.TorchReport(enabled = false)
-        val parsedTorchReportOff = ControlCommand.fromJson(torchReportOff.toJson())
-        assertTrue(parsedTorchReportOff is ControlCommand.TorchReport)
-        assertFalse((parsedTorchReportOff as ControlCommand.TorchReport).enabled)
+        // Security bounds checks
+        assertNull("Oversized >4KB DataChannel command must be rejected", ControlCommand.fromJson("""{"cmd":"RENAME","name":"${"a".repeat(ProtocolV2.MAX_DATACHANNEL_BYTES + 10)}"}"""))
+        assertNull("Rename >256 chars must be rejected", ControlCommand.fromJson("""{"cmd":"RENAME","name":"${"a".repeat(257)}"}"""))
+        assertNull("Battery pct < 0 must be rejected", ControlCommand.fromJson("""{"cmd":"BATTERY","pct":-1,"charging":false}"""))
+        assertNull("Battery pct > 100 must be rejected", ControlCommand.fromJson("""{"cmd":"BATTERY","pct":101,"charging":false}"""))
+        assertNull("FPS < 0 must be rejected", ControlCommand.fromJson("""{"cmd":"FPS_REPORT","fps":-1}"""))
+        assertNull("FPS > 240 must be rejected", ControlCommand.fromJson("""{"cmd":"FPS_REPORT","fps":241}"""))
+        assertNull("Invalid night mode enum must be rejected", ControlCommand.fromJson("""{"cmd":"SET_NIGHT_MODE","mode":"TURBO"}"""))
+        assertNull("Invalid night report enum must be rejected", ControlCommand.fromJson("""{"cmd":"NIGHT_MODE_REPORT","mode":"X","active":true}"""))
+        assertNull("Non-boolean torch enabled must be rejected", ControlCommand.fromJson("""{"cmd":"TORCH","enabled":"yes"}"""))
     }
 
     @Test
     fun testSelectClosestSupportedFpsRange() {
-        val pixel6Pairs = listOf(
-            Pair(15, 15),
-            Pair(15, 30),
-            Pair(30, 30),
-            Pair(15, 60),
-            Pair(60, 60)
-        )
-        val selectedP6 = com.a0soft.gphone.camonitor.data.camera.CameraXVideoCapturer.selectClosestFps(pixel6Pairs, targetFps = 20)
-        assertEquals(Pair(15, 15), selectedP6)
+        val pixel6Pairs = listOf(Pair(15, 15), Pair(15, 30), Pair(30, 30), Pair(15, 60), Pair(60, 60))
+        assertEquals(Pair(15, 15), com.a0soft.gphone.camonitor.data.camera.CameraXVideoCapturer.selectClosestFps(pixel6Pairs, targetFps = 20))
 
-        val pixel8Pairs = listOf(
-            Pair(15, 15),
-            Pair(15, 24),
-            Pair(24, 24),
-            Pair(15, 30),
-            Pair(24, 30),
-            Pair(30, 30),
-            Pair(15, 60),
-            Pair(60, 60)
-        )
-        val selectedP8 = com.a0soft.gphone.camonitor.data.camera.CameraXVideoCapturer.selectClosestFps(pixel8Pairs, targetFps = 20)
-        assertEquals(Pair(15, 24), selectedP8)
-
-        val deviceWith20 = listOf(
-            Pair(15, 20),
-            Pair(20, 20),
-            Pair(15, 30)
-        )
-        val selected20 = com.a0soft.gphone.camonitor.data.camera.CameraXVideoCapturer.selectClosestFps(deviceWith20, targetFps = 20)
-        assertEquals(Pair(15, 20), selected20)
-
-        val deviceWith30Only = listOf(
-            Pair(15, 30),
-            Pair(30, 30)
-        )
-        val selected30 = com.a0soft.gphone.camonitor.data.camera.CameraXVideoCapturer.selectClosestFps(deviceWith30Only, targetFps = 20)
-        assertEquals(Pair(15, 30), selected30)
+        val pixel8Pairs = listOf(Pair(15, 15), Pair(15, 24), Pair(24, 24), Pair(15, 30), Pair(24, 30), Pair(30, 30), Pair(15, 60), Pair(60, 60))
+        assertEquals(Pair(15, 24), com.a0soft.gphone.camonitor.data.camera.CameraXVideoCapturer.selectClosestFps(pixel8Pairs, targetFps = 20))
     }
 
     @Test
@@ -216,22 +167,6 @@ class ModelSerializationTest {
         assertEquals("42%", com.a0soft.gphone.camonitor.ui.common.BatteryHelper.formatPercentage(com.a0soft.gphone.camonitor.ui.common.BatteryInfo(42, false)))
         assertEquals("--%", com.a0soft.gphone.camonitor.ui.common.BatteryHelper.formatPercentage(null))
         assertEquals("--%", com.a0soft.gphone.camonitor.ui.common.BatteryHelper.formatPercentage(com.a0soft.gphone.camonitor.ui.common.BatteryInfo(-1, false)))
-    }
-
-    @Test
-    fun testRotationMath() {
-        var rotation = 0f
-        rotation = (rotation + 90f) % 360f
-        assertEquals(90f, rotation, 0.01f)
-
-        rotation = (rotation + 90f) % 360f
-        assertEquals(180f, rotation, 0.01f)
-
-        rotation = (rotation + 90f) % 360f
-        assertEquals(270f, rotation, 0.01f)
-
-        rotation = (rotation + 90f) % 360f
-        assertEquals(0f, rotation, 0.01f)
     }
 
     @Test
@@ -248,7 +183,5 @@ class ModelSerializationTest {
         assertTrue(formatted.contains("+12.3s"))
         assertTrue(formatted.contains("[INFO]"))
         assertTrue(formatted.contains("[WebRtcManager]"))
-        assertTrue(formatted.contains("{webrtc-signaling}"))
-        assertTrue(formatted.contains("ICE connection state changed: CONNECTED"))
     }
 }

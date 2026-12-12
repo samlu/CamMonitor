@@ -1,15 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { base64UrlEncode } from "../src/crypto.js";
-import { parsePairingInput, runPairingHandshake, scrubPairHashFromUrl } from "../src/pairing.js";
+import { parsePairingInput, parsePairingInputDetailed, runPairingHandshake, scrubPairHashFromUrl } from "../src/pairing.js";
 import { createMemoryStore, MAX_PAIRED_CAMERAS } from "../src/storage.js";
 
-test("parsePairingInput handles #pair= URLs, CJK, padded/percent-encoded tokens, bare tokens, and legacy JSON", () => {
+const VALID_SECRET = "0123456789abcdef0123456789abcdef";
+const VALID_PK_HASH = "AbCdEfGhIjKlMnOpQrStUv"; // 22 base64url chars
+
+test("parsePairingInputDetailed validates v2 QR/URL payloads and rejects v1 with VERSION_MISMATCH", () => {
   const payload = {
-    ver: 1,
+    ver: 2,
     deviceId: "cam-001",
     name: "客廳鏡頭 #1",
-    secret: "abc123def456",
+    secret: VALID_SECRET,
+    pkHash: VALID_PK_HASH,
     broker: "broker.hivemq.com"
   };
   const b64Std = Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
@@ -23,11 +26,24 @@ test("parsePairingInput handles #pair= URLs, CJK, padded/percent-encoded tokens,
   assert.deepEqual(parsePairingInput(`pair=${b64uPadded.replace(/=/g, "%3D")}`), payload);
   assert.deepEqual(parsePairingInput(JSON.stringify(payload)), payload);
 
+  // Legacy v1 QR rejected with explicit VERSION_MISMATCH
+  const legacyV1 = { ver: 1, deviceId: "cam-old", name: "Old", secret: VALID_SECRET, broker: "broker.hivemq.com" };
+  assert.deepEqual(parsePairingInputDetailed(JSON.stringify(legacyV1)), {
+    ok: false,
+    reason: "VERSION_MISMATCH",
+    foundVersion: 1
+  });
+  assert.equal(parsePairingInput(JSON.stringify(legacyV1)), null);
+
+  // Missing pkHash, pipe-injected deviceId, or short secret rejected as INVALID
+  assert.equal(parsePairingInput(JSON.stringify({ ...payload, deviceId: "cam|injected" })), null);
+  assert.equal(parsePairingInput(JSON.stringify({ ...payload, secret: "short" })), null);
+  assert.equal(parsePairingInput(JSON.stringify({ ...payload, pkHash: "too-short" })), null);
+  assert.equal(parsePairingInput(JSON.stringify({ ...payload, pkHash: "" })), null);
   assert.equal(parsePairingInput(""), null);
   assert.equal(parsePairingInput("https://samlu.github.io/CamMonitor/viewer/"), null);
   assert.equal(parsePairingInput("#pair="), null);
   assert.equal(parsePairingInput("#pair=!!!"), null);
-  assert.equal(parsePairingInput('{"deviceId":"x","name":"","secret":"s"}'), null);
 });
 
 test("scrubPairHashFromUrl immediately removes #pair= fragment via history.replaceState", () => {
@@ -46,16 +62,22 @@ test("scrubPairHashFromUrl immediately removes #pair= fragment via history.repla
 function createFakeSignaling() {
   const listeners = new Set();
   const sent = [];
-  let activeOtp = null;
+  let activeCtx = null;
+  let refreshCount = 0;
   return {
     sent,
-    setActivePairingOtp(otp) {
-      activeOtp = otp;
+    setActivePairingContext(otp, expectedPaDeviceId, expectedPaPkHash) {
+      activeCtx = { otp, expectedPaDeviceId, expectedPaPkHash };
     },
-    clearPairingOtp() {
-      activeOtp = null;
+    clearPairingContext() {
+      activeCtx = null;
     },
-    getOtp: () => activeOtp,
+    getContext: () => activeCtx,
+    getRefreshCount: () => refreshCount,
+    getActiveBrokerHost: () => "broker.emqx.io",
+    async refreshSubscriptions() {
+      refreshCount += 1;
+    },
     onMessage(cb) {
       listeners.add(cb);
       return () => listeners.delete(cb);
@@ -63,8 +85,8 @@ function createFakeSignaling() {
     async startListening() {
       return true;
     },
-    async sendSignalingMessage(recipientId, msg) {
-      sent.push({ recipientId, msg });
+    async sendPairRequest(paDeviceId, otp, msg) {
+      sent.push({ paDeviceId, otp, msg });
       return true;
     },
     emit(senderId, message) {
@@ -84,7 +106,7 @@ test("runPairingHandshake pre-checks MAX_PAIRED_CAMERAS=8 before sending PAIR_RE
   }
   const signaling = createFakeSignaling();
   const res = await runPairingHandshake({
-    payload: { ver: 1, deviceId: "cam-9th", name: "9th", secret: "otp", broker: null },
+    payload: { ver: 2, deviceId: "cam-9th", name: "9th", secret: VALID_SECRET, pkHash: VALID_PK_HASH, broker: null },
     storage,
     signaling
   });
@@ -103,8 +125,8 @@ test("runPairingHandshake enforces public key immutability guard for already-pai
   const baseSig = createFakeSignaling();
   const signaling = {
     ...baseSig,
-    async sendSignalingMessage(recipientId, msg) {
-      const ok = await baseSig.sendSignalingMessage(recipientId, msg);
+    async sendPairRequest(paDeviceId, otp, msg) {
+      const ok = await baseSig.sendPairRequest(paDeviceId, otp, msg);
       setTimeout(() => {
         baseSig.emit("cam-1", {
           type: "PAIR_CONFIRM",
@@ -117,7 +139,7 @@ test("runPairingHandshake enforces public key immutability guard for already-pai
     }
   };
   const res = await runPairingHandshake({
-    payload: { ver: 1, deviceId: "cam-1", name: "Living Room", secret: "otp", broker: null },
+    payload: { ver: 2, deviceId: "cam-1", name: "Living Room", secret: VALID_SECRET, pkHash: VALID_PK_HASH, broker: null },
     storage,
     signaling,
     attemptIntervalMs: 50,
@@ -128,14 +150,14 @@ test("runPairingHandshake enforces public key immutability guard for already-pai
   assert.equal((await storage.getCamera("cam-1")).publicKeyBase64, "ORIGINAL_PUBKEY");
 });
 
-test("runPairingHandshake succeeds on valid PAIR_CONFIRM and returns alreadyPairedCamera on timeout", async () => {
+test("runPairingHandshake saves active broker, refreshes subscriptions, and returns alreadyPairedCamera on timeout", async () => {
   const storage = createMemoryStore();
   const baseSig = createFakeSignaling();
   const signaling = {
     ...baseSig,
-    async sendSignalingMessage(recipientId, msg) {
-      const ok = await baseSig.sendSignalingMessage(recipientId, msg);
-      if (recipientId === "cam-ok") {
+    async sendPairRequest(paDeviceId, otp, msg) {
+      const ok = await baseSig.sendPairRequest(paDeviceId, otp, msg);
+      if (paDeviceId === "cam-ok") {
         setTimeout(() => {
           baseSig.emit("cam-ok", {
             type: "PAIR_CONFIRM",
@@ -150,7 +172,7 @@ test("runPairingHandshake succeeds on valid PAIR_CONFIRM and returns alreadyPair
   };
 
   const okRes = await runPairingHandshake({
-    payload: { ver: 1, deviceId: "cam-ok", name: "Nursery", secret: "otp-1", broker: null },
+    payload: { ver: 2, deviceId: "cam-ok", name: "Nursery", secret: VALID_SECRET, pkHash: VALID_PK_HASH, broker: "broker.emqx.io" },
     storage,
     signaling,
     attemptIntervalMs: 30,
@@ -158,11 +180,13 @@ test("runPairingHandshake succeeds on valid PAIR_CONFIRM and returns alreadyPair
   });
   assert.equal(okRes.ok, true);
   assert.equal(okRes.camera.name, "Baby Cam");
-  assert.equal(baseSig.getOtp(), null);
+  assert.equal(okRes.camera.broker, "broker.emqx.io");
+  assert.equal(baseSig.getContext(), null);
+  assert.ok(baseSig.getRefreshCount() >= 2);
 
   // Re-click expired link for cam-ok -> timeout surfaces alreadyPairedCamera fallback
   const timeoutRes = await runPairingHandshake({
-    payload: { ver: 1, deviceId: "cam-ok", name: "Nursery", secret: "expired", broker: null },
+    payload: { ver: 2, deviceId: "cam-ok", name: "Nursery", secret: VALID_SECRET, pkHash: VALID_PK_HASH, broker: null },
     storage,
     signaling: baseSig,
     attemptIntervalMs: 20,

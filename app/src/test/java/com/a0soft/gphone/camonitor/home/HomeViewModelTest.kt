@@ -3,6 +3,8 @@ package com.a0soft.gphone.camonitor.home
 import app.cash.turbine.test
 import com.a0soft.gphone.camonitor.data.model.PairedDevice
 import com.a0soft.gphone.camonitor.data.model.SignalingEnvelope
+import com.a0soft.gphone.camonitor.data.model.SignalingMessage
+import com.a0soft.gphone.camonitor.data.security.ActivePairingContext
 import com.a0soft.gphone.camonitor.data.security.SecurityRepository
 import com.a0soft.gphone.camonitor.data.update.ReleaseCheckResult
 import com.a0soft.gphone.camonitor.data.update.ReleaseInfo
@@ -70,21 +72,55 @@ class HomeViewModelTest {
         override fun setDeviceName(name: String) { this.name = name }
         override fun getDevicePublicKeyBase64() = "pk"
         override fun getKeyPair(): KeyPair = throw NotImplementedError()
-        override fun generatePairingOtp() = "123456"
-        override fun setActivePairingOtp(otp: String) {}
-        override fun getActivePairingOtp(): String? = null
-        override fun clearPairingOtp() {}
+        override fun generatePairingOtp() = "0123456789abcdef0123456789abcdef"
+        override fun setActiveCameraPairingOtp(otp: String) {}
+        override fun setActiveViewerPairingContext(otp: String, expectedPaDeviceId: String, expectedPaPkHash: String) {}
+        override fun getActivePairingContext(): ActivePairingContext? = null
+        override fun clearPairingContext() {}
         override fun getPairedDevices() = devices.toList()
         override fun getPairedCameras(): List<PairedDevice> {
             if (shouldThrowOnGetPairedCameras) throw RuntimeException("KeyStore read failure")
             return super.getPairedCameras()
         }
         override fun addPairedDevice(device: PairedDevice, maxLimit: Int) = devices.add(device)
-        override fun removePairedDevice(deviceId: String) { devices.removeAll { it.deviceId == deviceId } }
-        override fun isDeviceWhitelisted(deviceId: String) = devices.any { it.deviceId == deviceId }
-        override fun getPairedDevice(deviceId: String) = devices.find { it.deviceId == deviceId }
-        override fun createEnvelope(recipientId: String, plaintextJson: String, secretOrDerivedKey: ByteArray): SignalingEnvelope = throw NotImplementedError()
-        override fun verifyAndDecryptEnvelope(envelope: SignalingEnvelope, secretOrDerivedKey: ByteArray, isOtpKey: Boolean) = null
+        override fun removePairedDevice(deviceId: String, role: String?) {
+            devices.removeAll { it.deviceId == deviceId && (role == null || it.normalizedRole() == role) }
+        }
+        override fun isDeviceWhitelisted(deviceId: String, role: String?) =
+            devices.any { it.deviceId == deviceId && (role == null || it.normalizedRole() == role) }
+        override fun getPairedDevice(deviceId: String, role: String?) =
+            devices.find { it.deviceId == deviceId && (role == null || it.normalizedRole() == role) }
+        override fun createE2eeEnvelope(
+            recipientId: String,
+            plaintextJson: String,
+            encKey: ByteArray,
+            timestampOverride: Long?
+        ): SignalingEnvelope = throw NotImplementedError()
+        override fun createPairRequestEnvelope(
+            paDeviceId: String,
+            plaintextJson: String,
+            otpReqKey: ByteArray
+        ): SignalingEnvelope = throw NotImplementedError()
+        override fun createPairConfirmEnvelope(
+            pbDeviceId: String,
+            plaintextJson: String,
+            otpConfirmKey: ByteArray
+        ): SignalingEnvelope = throw NotImplementedError()
+        override fun verifyAndDecryptE2eeEnvelope(
+            envelope: SignalingEnvelope,
+            senderDevice: PairedDevice,
+            encKey: ByteArray
+        ): String? = null
+        override fun verifyAndDecryptPairRequestEnvelope(
+            envelope: SignalingEnvelope,
+            otpReqKey: ByteArray
+        ): Pair<String, SignalingMessage.PairRequest>? = null
+        override fun verifyAndDecryptPairConfirmEnvelope(
+            envelope: SignalingEnvelope,
+            expectedPaDeviceId: String,
+            expectedPaPkHash: String,
+            otpConfirmKey: ByteArray
+        ): SignalingMessage.PairConfirm? = null
         override fun isViewerAudioPlaybackEnabled(): Boolean = audioPlaybackEnabled
         override fun setViewerAudioPlaybackEnabled(enabled: Boolean) { audioPlaybackEnabled = enabled }
     }

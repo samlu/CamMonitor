@@ -7,8 +7,9 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="CamMonitor">
+  <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy"
-    content="default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src wss://broker.hivemq.com:8884 wss://broker.emqx.io:8884; media-src 'self' mediastream: blob:;">
+    content="default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; script-src 'self'; worker-src 'self' blob:; style-src 'self'; img-src 'self' data: blob:; connect-src wss://broker.hivemq.com:8884 wss://broker.emqx.io:8884; media-src 'self' mediastream: blob:;">
   <title>CamMonitor Web Viewer</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/icon-180.png">
@@ -39,6 +40,10 @@
     </header>
 
     <main class="home-main">
+      <div id="ephemeral-storage-banner" class="banner banner-warn hidden" role="alert">
+        <span id="ephemeral-storage-banner-text" data-i18n="web_ephemeral_storage_warning"></span>
+      </div>
+
       <div id="ios-pwa-banner" class="banner hidden" role="status">
         <span id="ios-pwa-banner-text"></span>
         <button id="ios-pwa-dismiss-btn" class="banner-dismiss" type="button" data-i18n="ios_pwa_dismiss">Dismiss</button>
@@ -119,7 +124,7 @@
       </div>
       <div id="pair-panel-paste" class="hidden">
         <textarea id="pair-paste-input" class="text-area" placeholder="Paste https://samlu.github.io/CamMonitor/viewer/#pair=... or JSON"></textarea>
-        <div class="modal-actions" style="margin-top: 10px;">
+        <div class="modal-actions modal-actions-spaced">
           <button id="pair-paste-submit" class="btn-primary" type="button" data-i18n="pair_paste_submit">Pair Now</button>
         </div>
       </div>
@@ -169,8 +174,8 @@
     </div>
   </div>
 
-  <script src="./vendor/mqtt.min.js"></script>
-  <script src="./vendor/jsQR.js"></script>
+  <script src="./vendor/mqtt.min.js?v=5.16.1" integrity="sha384-ilRYg/zm2XqUafLvBoGVk40UfNRnvUkYMy+e/JPo4YgsFR6X9Q3jYEkqFQXquX4r" crossorigin="anonymous"></script>
+  <script src="./vendor/jsQR.js?v=1.4.0" integrity="sha384-b5Ya4Bq3qCyz39m2ISh+4DxjAIljdeFwK/BsXLuj9gugaNwAcj/ia15fxNZL9Nlx" crossorigin="anonymous"></script>
   <script type="module" src="./src/app.js"></script>
 </body>
 </html>

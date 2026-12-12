@@ -362,10 +362,7 @@ fun AboutScreen(
 
                         OutlinedButton(
                             onClick = {
-                                val intent = Intent(Intent.ACTION_VIEW, webViewerUrl.toUri()).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                context.startActivity(intent)
+                                safeOpenExternalUrl(context, webViewerUrl)
                             },
                             modifier = Modifier.weight(1f)
                         ) {
@@ -385,12 +382,16 @@ fun AboutScreen(
                                     putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.about_web_viewer_title))
                                     putExtra(Intent.EXTRA_TEXT, webViewerUrl)
                                 }
-                                context.startActivity(
-                                    Intent.createChooser(
-                                        sendIntent,
-                                        context.getString(R.string.about_web_viewer_share)
+                                try {
+                                    context.startActivity(
+                                        Intent.createChooser(
+                                            sendIntent,
+                                            context.getString(R.string.about_web_viewer_share)
+                                        )
                                     )
-                                )
+                                } catch (e: Exception) {
+                                    AppLogger.w("AboutScreen", "Failed to share Web Viewer URL: ${e.message}")
+                                }
                             }
                         ) {
                             Icon(
@@ -443,10 +444,7 @@ fun AboutScreen(
                     // GitHub Link Button
                     Button(
                         onClick = {
-                            val intent = Intent(Intent.ACTION_VIEW, githubUrl.toUri()).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            context.startActivity(intent)
+                            safeOpenExternalUrl(context, githubUrl)
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -518,10 +516,7 @@ fun AboutScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable {
-                                    val intent = Intent(Intent.ACTION_VIEW, contributor.githubUrl.toUri()).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                    context.startActivity(intent)
+                                    safeOpenExternalUrl(context, contributor.githubUrl)
                                 }
                                 .padding(vertical = 4.dp, horizontal = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -575,10 +570,7 @@ fun AboutScreen(
                     val contributorsGraphUrl = AppConfig.GITHUB_CONTRIBUTORS_URL
                     OutlinedButton(
                         onClick = {
-                            val intent = Intent(Intent.ACTION_VIEW, contributorsGraphUrl.toUri()).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            context.startActivity(intent)
+                            safeOpenExternalUrl(context, contributorsGraphUrl)
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -593,5 +585,16 @@ fun AboutScreen(
                 }
             }
         }
+    }
+}
+
+private fun safeOpenExternalUrl(context: Context, url: String) {
+    try {
+        val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    } catch (e: Exception) {
+        AppLogger.w("AboutScreen", "Failed to open external URL ($url): ${e.message}")
     }
 }

@@ -272,7 +272,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val appVersionName = "1.3.1"
+val appVersionName = "2.0.2"
 
 fun computeAndValidateVersionCode(version: String): Int {
     val regex = Regex("""^v?(\d+)\.(\d+)\.(\d+)(?:-(?:([a-zA-Z]+)[.-]?)?(\d{1,2}))?$""")
@@ -323,8 +323,7 @@ android {
         applicationId = "com.a0soft.gphone.camonitor.next"
         minSdk = 28
         targetSdk = 37
-        // Use 100200099 to avoid downgrade rejection on devices updated during test cycle
-        versionCode = maxOf(computeAndValidateVersionCode(appVersionName), 100200099)
+        versionCode = computeAndValidateVersionCode(appVersionName)
         versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -354,7 +353,8 @@ android {
             }
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             if (keystorePropertiesFile.exists()) {
                 signingConfig = signingConfigs.getByName("release")
             }

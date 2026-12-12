@@ -17,7 +17,9 @@ import com.a0soft.gphone.camonitor.CamMonitorApp
 import com.a0soft.gphone.camonitor.R
 import com.a0soft.gphone.camonitor.config.AppConfig
 import com.a0soft.gphone.camonitor.data.model.ControlCommand
+import com.a0soft.gphone.camonitor.data.model.PairedDevice
 import com.a0soft.gphone.camonitor.data.model.SignalingMessage
+import com.a0soft.gphone.camonitor.data.security.ProtocolV2
 import com.a0soft.gphone.camonitor.data.security.SecurityRepository
 import com.a0soft.gphone.camonitor.log.AppLogger
 import com.a0soft.gphone.camonitor.ui.common.BatteryHelper
@@ -47,6 +49,7 @@ internal enum class OfferDedupAction {
 
 internal data class ActiveOfferSession(
     val offerSdp: String,
+    val sid: String,
     val createdAtMs: Long,
     @Volatile var answer: SignalingMessage.Answer? = null,
     val localIceCandidates: java.util.concurrent.CopyOnWriteArrayList<SignalingMessage.IceCandidate> =
@@ -66,6 +69,7 @@ internal class OfferDeduplicationTracker(
     fun evaluate(
         senderId: String,
         offerSdp: String,
+        sid: String,
         nowMs: Long,
         isPeerAlive: Boolean
     ): Pair<OfferDedupAction, ActiveOfferSession> {
@@ -73,6 +77,7 @@ internal class OfferDeduplicationTracker(
         if (
             existing != null &&
             existing.offerSdp == offerSdp &&
+            existing.sid == sid &&
             isPeerAlive &&
             (nowMs - existing.createdAtMs) in 0..dedupWindowMs
         ) {
@@ -82,10 +87,12 @@ internal class OfferDeduplicationTracker(
                 OfferDedupAction.RESEND_CACHED_ANSWER to existing
             }
         }
-        val fresh = ActiveOfferSession(offerSdp = offerSdp, createdAtMs = nowMs)
+        val fresh = ActiveOfferSession(offerSdp = offerSdp, sid = sid, createdAtMs = nowMs)
         sessions[senderId] = fresh
         return OfferDedupAction.CREATE_NEW_PEER to fresh
     }
+
+    fun activeSessionId(senderId: String): String? = sessions[senderId]?.sid
 
     fun recordAnswer(senderId: String, session: ActiveOfferSession, answer: SignalingMessage.Answer) {
         if (sessions[senderId] === session) {
@@ -94,7 +101,9 @@ internal class OfferDeduplicationTracker(
     }
 
     fun recordLocalCandidate(senderId: String, session: ActiveOfferSession, candidate: SignalingMessage.IceCandidate) {
-        if (sessions[senderId] === session) {
+        if (sessions[senderId] === session &&
+            session.localIceCandidates.size < ProtocolV2.MAX_ICE_CANDIDATES_PER_PEER
+        ) {
             session.localIceCandidates.add(candidate)
         }
     }
@@ -211,6 +220,14 @@ class CameraMonitorService : Service() {
         isRunning = true
         com.a0soft.gphone.camonitor.ui.common.LocaleHelper.applyCurrentLocale(this)
         AppLogger.i(tag, "CameraMonitorService created")
+        if (Build.VERSION.SDK_INT >= 37 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.ACCESS_LOCAL_NETWORK
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            AppLogger.w(tag, "Android 17 ACCESS_LOCAL_NETWORK permission is NOT granted; same-LAN WebRTC ICE connections will be blocked by OS")
+        }
         acquireWakeLock()
         startForegroundServiceNotification()
         com.a0soft.gphone.camonitor.ui.common.AudioRoutingManager.routeToSpeaker(this)
@@ -537,14 +554,15 @@ class CameraMonitorService : Service() {
 
             when (message) {
                 is SignalingMessage.Offer -> {
-                    AppLogger.i(tag, "Received WebRTC Offer from $senderId (SDP size: ${message.sdp.length} chars)")
-                    handleRemoteOffer(senderId, message.sdp)
+                    AppLogger.i(tag, "Received WebRTC Offer from $senderId (SDP size: ${message.sdp.length} chars, sid=${message.sid})")
+                    handleRemoteOffer(senderId, message.sdp, message.sid)
                 }
                 is SignalingMessage.IceCandidate -> {
-                    // No log here on purpose: WebRtcManager already records every
-                    // candidate (DEBUG) and the negotiated pair (INFO). Logging it
-                    // again in this layer duplicated 327 of 2859 lines in a
-                    // 31-minute capture without adding any information.
+                    val activeSid = offerDedupTracker.activeSessionId(senderId)
+                    if (activeSid != null && activeSid != message.sid) {
+                        AppLogger.d(tag, "Ignoring ICE candidate from $senderId with stale sid=${message.sid} (active=$activeSid)")
+                        return@collect
+                    }
                     val candidate = IceCandidate(message.sdpMid, message.sdpMLineIndex, message.sdp)
                     app.webRtcManager.addRemoteIceCandidate(senderId, candidate)
                 }
@@ -555,16 +573,20 @@ class CameraMonitorService : Service() {
         }
     }
 
-    private fun handleRemoteOffer(senderId: String, sdpStr: String) {
+    private fun handleRemoteOffer(senderId: String, sdpStr: String, sid: String) {
         val app = CamMonitorApp.instance
         val startTime = System.currentTimeMillis()
-        AppLogger.i(tag, "Processing WebRTC Offer from $senderId (activeViewers=${app.webRtcManager.activeViewersCount.value}, state=${_streamingState.value})")
+        if (!ProtocolV2.isValidRemoteSdp(sdpStr)) {
+            AppLogger.w(tag, "Rejected malformed remote Offer SDP from $senderId (len=${sdpStr.length}, sid=$sid)")
+            return
+        }
+        AppLogger.i(tag, "Processing WebRTC Offer from $senderId (activeViewers=${app.webRtcManager.activeViewersCount.value}, state=${_streamingState.value}, sid=$sid)")
 
         // Cap max concurrent viewers (allow reconnecting existing peer)
         val isExistingPeer = app.webRtcManager.hasPeer(senderId)
         if (app.webRtcManager.activeViewersCount.value >= SecurityRepository.MAX_CONCURRENT_VIEWERS && !isExistingPeer) {
             AppLogger.w(tag, "Rejecting connection from $senderId: Max ${SecurityRepository.MAX_CONCURRENT_VIEWERS} concurrent viewers reached")
-            sendSignalingMessageToViewer(senderId, SignalingMessage.Reject("MAX_CAPACITY_REACHED"))
+            sendSignalingMessageToViewer(senderId, SignalingMessage.Reject("MAX_CAPACITY_REACHED", sid = sid))
             return
         }
 
@@ -578,6 +600,7 @@ class CameraMonitorService : Service() {
         val (offerAction, offerSession) = offerDedupTracker.evaluate(
             senderId = senderId,
             offerSdp = sdpStr,
+            sid = sid,
             nowMs = startTime,
             isPeerAlive = isPeerAlive
         )
@@ -615,7 +638,7 @@ class CameraMonitorService : Service() {
             AppLogger.i(tag, "Sending immediate CameraWaking ACK to $senderId while sensor initializes")
             sendSignalingMessageToViewer(
                 senderId,
-                SignalingMessage.CameraWaking(cameraName = app.securityRepository.getDeviceName())
+                SignalingMessage.CameraWaking(cameraName = app.securityRepository.getDeviceName(), sid = sid)
             )
         }
 
@@ -631,15 +654,14 @@ class CameraMonitorService : Service() {
         }
 
         val pc = app.webRtcManager.createPeerConnection(senderId) { candidate ->
-            // Drop loopback ICE candidates (127.x.x.x / ::1): they can never reach a remote peer
-            // and trigger Chrome 145+ Local Network Access UDP socket closures (-36).
-            val candIp = candidate.sdp.trim().split(Regex("\\s+")).getOrNull(4).orEmpty()
-            if (candIp == "::1" || candIp.startsWith("127.")) {
+            // Drop loopback/unspecified ICE candidates (127.x.x.x / ::1 / 0.0.0.0 / ::): they can
+            // never reach a remote peer and trigger Chrome 145+ Local Network Access socket closures.
+            if (ProtocolV2.isDisallowedLoopbackIceCandidate(candidate.sdp)) {
                 return@createPeerConnection
             }
             val typeMatch = Regex("typ\\s+(\\w+)").find(candidate.sdp)?.groupValues?.getOrNull(1) ?: "unknown"
             AppLogger.d(tag, "Generated local ICE candidate for $senderId: mid=${candidate.sdpMid}, type=$typeMatch. Transmitting...")
-            val iceMsg = SignalingMessage.IceCandidate(candidate.sdpMid, candidate.sdpMLineIndex, candidate.sdp)
+            val iceMsg = SignalingMessage.IceCandidate(candidate.sdpMid, candidate.sdpMLineIndex, candidate.sdp, sid = sid)
             offerDedupTracker.recordLocalCandidate(senderId, offerSession, iceMsg)
             sendSignalingMessageToViewer(senderId, iceMsg)
         } ?: run {
@@ -673,7 +695,8 @@ class CameraMonitorService : Service() {
                                             val answerMsg = SignalingMessage.Answer(
                                                 sdp = answerDesc.description,
                                                 cameraName = app.securityRepository.getDeviceName(),
-                                                fps = app.webRtcManager.streamFps.value
+                                                fps = app.webRtcManager.streamFps.value,
+                                                sid = sid
                                             )
                                             offerDedupTracker.recordAnswer(senderId, offerSession, answerMsg)
                                             sendSignalingMessageToViewer(senderId, answerMsg)
@@ -716,7 +739,7 @@ class CameraMonitorService : Service() {
 
     private fun sendSignalingMessageToViewer(viewerId: String, msg: SignalingMessage) {
         val app = CamMonitorApp.instance
-        val viewer = app.securityRepository.getPairedViewers().firstOrNull { it.deviceId == viewerId }
+        val viewer = app.securityRepository.getPairedDevice(viewerId, PairedDevice.ROLE_VIEWER)
         if (viewer == null) {
             AppLogger.w(tag, "Cannot send ${msg.javaClass.simpleName} to $viewerId: Viewer not found in paired viewers list")
             return
@@ -724,9 +747,7 @@ class CameraMonitorService : Service() {
 
         serviceScope.launch(Dispatchers.IO) {
             try {
-                val remotePubKey = com.a0soft.gphone.camonitor.data.security.CryptoUtils.publicKeyFromBase64(viewer.publicKeyBase64)
-                val key = com.a0soft.gphone.camonitor.data.security.CryptoUtils.deriveEcdhKey(app.securityRepository.getKeyPair().private, remotePubKey)
-                val sent = app.signalingClient.sendSignalingMessage(viewerId, msg, key)
+                val sent = app.signalingClient.sendPairedMessage(viewer, msg)
                 AppLogger.d(tag, "Sent ${msg.javaClass.simpleName} to $viewerId (success=$sent)")
             } catch (e: Exception) {
                 AppLogger.e(tag, "Failed sending ${msg.javaClass.simpleName} to $viewerId", e)
@@ -847,11 +868,7 @@ class CameraMonitorService : Service() {
         }
         releaseWifiLock()
         wifiLock = null
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                CamMonitorApp.instance.signalingClient.stopListening()
-            } catch (_: Exception) {}
-        }
+        CamMonitorApp.instance.signalingClient.stopListeningAsync()
         // Tells the next boot this run ended on purpose. Without a marker the
         // logger reports "previous session did not end normally", which is how a
         // silent kill gets mistaken for a crash.

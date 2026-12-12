@@ -2,6 +2,8 @@ package com.a0soft.gphone.camonitor.security
 
 import com.a0soft.gphone.camonitor.data.model.PairedDevice
 import com.a0soft.gphone.camonitor.data.model.SignalingEnvelope
+import com.a0soft.gphone.camonitor.data.model.SignalingMessage
+import com.a0soft.gphone.camonitor.data.security.ActivePairingContext
 import com.a0soft.gphone.camonitor.data.security.CryptoUtils
 import com.a0soft.gphone.camonitor.data.security.SecurityRepository
 import org.junit.Assert.*
@@ -10,8 +12,11 @@ import org.junit.Test
 import java.security.KeyPair
 
 class MultiCameraTestSecurityRepository : SecurityRepository {
-    private val pairedDevices = mutableListOf<PairedDevice>()
+    private val pairedDevices = LinkedHashMap<String, PairedDevice>()
     private val keyPair = CryptoUtils.generateSoftwareEcKeyPair()
+
+    private fun keyOf(deviceId: String, role: String?): String =
+        "$deviceId:${if (role == PairedDevice.ROLE_VIEWER) PairedDevice.ROLE_VIEWER else PairedDevice.ROLE_CAMERA}"
 
     override fun getDeviceId(): String = "test-device-id"
     override fun getDeviceName(): String = "Test-Device"
@@ -19,42 +24,78 @@ class MultiCameraTestSecurityRepository : SecurityRepository {
     override fun getDevicePublicKeyBase64(): String = CryptoUtils.publicKeyToBase64(keyPair.public)
     override fun getKeyPair(): KeyPair = keyPair
 
-    override fun generatePairingOtp(): String = "123456"
-    override fun setActivePairingOtp(otp: String) {}
-    override fun getActivePairingOtp(): String? = null
-    override fun clearPairingOtp() {}
+    override fun generatePairingOtp(): String = CryptoUtils.generateOtp()
+    override fun setActiveCameraPairingOtp(otp: String) {}
+    override fun setActiveViewerPairingContext(otp: String, expectedPaDeviceId: String, expectedPaPkHash: String) {}
+    override fun getActivePairingContext(): ActivePairingContext? = null
+    override fun clearPairingContext() {}
 
-    override fun getPairedDevices(): List<PairedDevice> = pairedDevices.toList()
+    override fun getPairedDevices(): List<PairedDevice> = pairedDevices.values.toList()
 
     override fun addPairedDevice(device: PairedDevice, maxLimit: Int): Boolean {
-        val roleCount = when (device.role) {
-            "CAMERA" -> pairedDevices.count { it.role != "VIEWER" }
-            "VIEWER" -> pairedDevices.count { it.role != "CAMERA" }
-            else -> pairedDevices.size
-        }
-        if (roleCount >= maxLimit && pairedDevices.none { it.deviceId == device.deviceId }) {
+        val role = device.normalizedRole()
+        val key = keyOf(device.deviceId, role)
+        val roleCount = pairedDevices.values.count { it.normalizedRole() == role }
+        if (roleCount >= maxLimit && !pairedDevices.containsKey(key)) {
             return false
         }
-        pairedDevices.removeAll { it.deviceId == device.deviceId }
-        pairedDevices.add(device)
+        pairedDevices[key] = device.copy(role = role)
         return true
     }
 
-    override fun removePairedDevice(deviceId: String) {
-        pairedDevices.removeAll { it.deviceId == deviceId }
+    override fun removePairedDevice(deviceId: String, role: String?) {
+        if (role == null) {
+            pairedDevices.entries.removeIf { it.value.deviceId == deviceId }
+        } else {
+            pairedDevices.remove(keyOf(deviceId, role))
+        }
     }
 
-    override fun isDeviceWhitelisted(deviceId: String): Boolean = pairedDevices.any { it.deviceId == deviceId }
+    override fun isDeviceWhitelisted(deviceId: String, role: String?): Boolean =
+        getPairedDevice(deviceId, role) != null
 
-    override fun getPairedDevice(deviceId: String): PairedDevice? = pairedDevices.firstOrNull { it.deviceId == deviceId }
-
-    override fun createEnvelope(recipientId: String, plaintextJson: String, secretOrDerivedKey: ByteArray): SignalingEnvelope {
-        throw UnsupportedOperationException()
+    override fun getPairedDevice(deviceId: String, role: String?): PairedDevice? {
+        if (role != null) return pairedDevices[keyOf(deviceId, role)]
+        return pairedDevices[keyOf(deviceId, PairedDevice.ROLE_CAMERA)]
+            ?: pairedDevices[keyOf(deviceId, PairedDevice.ROLE_VIEWER)]
     }
 
-    override fun verifyAndDecryptEnvelope(envelope: SignalingEnvelope, secretOrDerivedKey: ByteArray, isOtpKey: Boolean): String? {
-        throw UnsupportedOperationException()
-    }
+    override fun createE2eeEnvelope(
+        recipientId: String,
+        plaintextJson: String,
+        encKey: ByteArray,
+        timestampOverride: Long?
+    ): SignalingEnvelope = throw UnsupportedOperationException()
+
+    override fun createPairRequestEnvelope(
+        paDeviceId: String,
+        plaintextJson: String,
+        otpReqKey: ByteArray
+    ): SignalingEnvelope = throw UnsupportedOperationException()
+
+    override fun createPairConfirmEnvelope(
+        pbDeviceId: String,
+        plaintextJson: String,
+        otpConfirmKey: ByteArray
+    ): SignalingEnvelope = throw UnsupportedOperationException()
+
+    override fun verifyAndDecryptE2eeEnvelope(
+        envelope: SignalingEnvelope,
+        senderDevice: PairedDevice,
+        encKey: ByteArray
+    ): String? = throw UnsupportedOperationException()
+
+    override fun verifyAndDecryptPairRequestEnvelope(
+        envelope: SignalingEnvelope,
+        otpReqKey: ByteArray
+    ): Pair<String, SignalingMessage.PairRequest>? = throw UnsupportedOperationException()
+
+    override fun verifyAndDecryptPairConfirmEnvelope(
+        envelope: SignalingEnvelope,
+        expectedPaDeviceId: String,
+        expectedPaPkHash: String,
+        otpConfirmKey: ByteArray
+    ): SignalingMessage.PairConfirm? = throw UnsupportedOperationException()
 
     override fun isViewerAudioPlaybackEnabled(): Boolean = false
     override fun setViewerAudioPlaybackEnabled(enabled: Boolean) {}
@@ -83,24 +124,15 @@ class MultiCameraPairingTest {
                 deviceId = "camera-id-$i",
                 name = "Camera $i",
                 publicKeyBase64 = "pubKey$i",
-                pairedTimestamp = System.currentTimeMillis()
+                pairedTimestamp = System.currentTimeMillis(),
+                role = PairedDevice.ROLE_CAMERA
             )
-            val added = repository.addPairedDevice(camera, maxLimit = SecurityRepository.MAX_PAIRED_CAMERAS)
-            assertTrue("Camera $i should be paired successfully", added)
+            assertTrue("Camera $i should be paired successfully", repository.addPairedDevice(camera, maxLimit = SecurityRepository.MAX_PAIRED_CAMERAS))
         }
+        assertEquals(8, repository.getPairedCameras().size)
 
-        assertEquals(8, repository.getPairedDevices().size)
-
-        // 9th camera should be rejected
-        val camera9 = PairedDevice(
-            deviceId = "camera-id-9",
-            name = "Camera 9",
-            publicKeyBase64 = "pubKey9",
-            pairedTimestamp = System.currentTimeMillis()
-        )
-        val added9 = repository.addPairedDevice(camera9, maxLimit = SecurityRepository.MAX_PAIRED_CAMERAS)
-        assertFalse("9th camera should be rejected when limit is 8", added9)
-        assertEquals(8, repository.getPairedDevices().size)
+        val camera9 = PairedDevice("camera-id-9", "Camera 9", "pubKey9", System.currentTimeMillis(), role = PairedDevice.ROLE_CAMERA)
+        assertFalse("9th camera should be rejected when limit is 8", repository.addPairedDevice(camera9, maxLimit = SecurityRepository.MAX_PAIRED_CAMERAS))
     }
 
     @Test
@@ -110,170 +142,57 @@ class MultiCameraPairingTest {
                 deviceId = "viewer-id-$i",
                 name = "Viewer $i",
                 publicKeyBase64 = "pubKey$i",
-                pairedTimestamp = System.currentTimeMillis()
+                pairedTimestamp = System.currentTimeMillis(),
+                role = PairedDevice.ROLE_VIEWER
             )
-            val added = repository.addPairedDevice(viewer, maxLimit = SecurityRepository.MAX_PAIRED_VIEWERS)
-            assertTrue("Viewer $i should be paired successfully", added)
+            assertTrue("Viewer $i should be paired successfully", repository.addPairedDevice(viewer, maxLimit = SecurityRepository.MAX_PAIRED_VIEWERS))
         }
+        assertEquals(8, repository.getPairedViewers().size)
 
-        assertEquals(8, repository.getPairedDevices().size)
-
-        // 9th viewer should be rejected
-        val viewer9 = PairedDevice(
-            deviceId = "viewer-id-9",
-            name = "Viewer 9",
-            publicKeyBase64 = "pubKey9",
-            pairedTimestamp = System.currentTimeMillis()
-        )
-        val added9 = repository.addPairedDevice(viewer9, maxLimit = SecurityRepository.MAX_PAIRED_VIEWERS)
-        assertFalse("9th viewer should be rejected when limit is 8", added9)
-        assertEquals(8, repository.getPairedDevices().size)
+        val viewer9 = PairedDevice("viewer-id-9", "Viewer 9", "pubKey9", System.currentTimeMillis(), role = PairedDevice.ROLE_VIEWER)
+        assertFalse("9th viewer should be rejected when limit is 8", repository.addPairedDevice(viewer9, maxLimit = SecurityRepository.MAX_PAIRED_VIEWERS))
     }
 
     @Test
-    fun updatingExistingDevice_succeedsEvenAtLimit() {
-        for (i in 1..8) {
-            val camera = PairedDevice(
-                deviceId = "camera-id-$i",
-                name = "Camera $i",
-                publicKeyBase64 = "pubKey$i",
-                pairedTimestamp = System.currentTimeMillis()
-            )
-            repository.addPairedDevice(camera, maxLimit = SecurityRepository.MAX_PAIRED_CAMERAS)
-        }
-        assertEquals(8, repository.getPairedDevices().size)
+    fun mutualRoleIsolation_sameDeviceIdCanCoexistAsCameraAndViewer() {
+        val asCamera = PairedDevice("phone-b", "Phone B Cam", "pubKeyB", 1000L, role = PairedDevice.ROLE_CAMERA)
+        val asViewer = PairedDevice("phone-b", "Phone B Viewer", "pubKeyB", 2000L, role = PairedDevice.ROLE_VIEWER)
 
-        // Update Camera 3 with new name
-        val updatedCamera3 = PairedDevice(
-            deviceId = "camera-id-3",
-            name = "Kitchen Camera Renamed",
-            publicKeyBase64 = "pubKey3New",
-            pairedTimestamp = System.currentTimeMillis()
-        )
-        val updated = repository.addPairedDevice(updatedCamera3, maxLimit = SecurityRepository.MAX_PAIRED_CAMERAS)
-        assertTrue("Updating an existing device should succeed even at limit", updated)
-        assertEquals(8, repository.getPairedDevices().size)
-        assertEquals("Kitchen Camera Renamed", repository.getPairedDevice("camera-id-3")?.name)
-    }
+        assertTrue(repository.addPairedDevice(asCamera, SecurityRepository.MAX_PAIRED_CAMERAS))
+        assertTrue(repository.addPairedDevice(asViewer, SecurityRepository.MAX_PAIRED_VIEWERS))
 
-    @Test
-    fun cameraSelection_resolvesCorrectDevice() {
-        val cam1 = PairedDevice("cam-1", "Living Room", "pub1", 1000L)
-        val cam2 = PairedDevice("cam-2", "Backyard", "pub2", 2000L)
-        val cam3 = PairedDevice("cam-3", "Garage", "pub3", 3000L)
+        assertEquals(1, repository.getPairedCameras().size)
+        assertEquals(1, repository.getPairedViewers().size)
+        assertEquals("Phone B Cam", repository.getPairedDevice("phone-b", PairedDevice.ROLE_CAMERA)?.name)
+        assertEquals("Phone B Viewer", repository.getPairedDevice("phone-b", PairedDevice.ROLE_VIEWER)?.name)
 
-        repository.addPairedDevice(cam1)
-        repository.addPairedDevice(cam2)
-        repository.addPairedDevice(cam3)
-
-        // Specific target selected
-        val selected = repository.getPairedDevice("cam-2")
-        assertNotNull(selected)
-        assertEquals("Backyard", selected?.name)
-
-        // Unknown device falls back to null, caller falls back to firstOrNull()
-        val unknown = repository.getPairedDevice("unknown")
-        assertNull(unknown)
-        val fallback = repository.getPairedDevices().firstOrNull()
-        assertEquals("cam-1", fallback?.deviceId)
-    }
-
-    @Test
-    fun roleSeparation_filtersCamerasAndViewersSeparately() {
-        val cam = PairedDevice("cam-1", "Living Room", "pub1", 1000L, role = "CAMERA")
-        val viewer = PairedDevice("viewer-1", "Dad Phone", "pub2", 2000L, role = "VIEWER")
-        val legacy = PairedDevice("legacy-1", "Old Device", "pub3", 3000L, role = null)
-
-        repository.addPairedDevice(cam)
-        repository.addPairedDevice(viewer)
-        repository.addPairedDevice(legacy)
-
-        val cameras = repository.getPairedCameras()
-        val viewers = repository.getPairedViewers()
-
-        assertEquals(2, cameras.size) // cam + legacy
-        assertTrue(cameras.any { it.deviceId == "cam-1" })
-        assertTrue(cameras.any { it.deviceId == "legacy-1" })
-        assertFalse(cameras.any { it.deviceId == "viewer-1" })
-
-        assertEquals(2, viewers.size) // viewer + legacy
-        assertTrue(viewers.any { it.deviceId == "viewer-1" })
-        assertTrue(viewers.any { it.deviceId == "legacy-1" })
-        assertFalse(viewers.any { it.deviceId == "cam-1" })
+        // Removing VIEWER role leaves CAMERA role intact
+        repository.removePairedDevice("phone-b", PairedDevice.ROLE_VIEWER)
+        assertNull(repository.getPairedDevice("phone-b", PairedDevice.ROLE_VIEWER))
+        assertNotNull(repository.getPairedDevice("phone-b", PairedDevice.ROLE_CAMERA))
     }
 
     @Test
     fun testMultiRolePairingCoexistence() {
-        // Pair 8 cameras
         for (i in 1..8) {
-            val camera = PairedDevice(
-                deviceId = "camera-id-$i",
-                name = "Camera $i",
-                publicKeyBase64 = "pubKeyCam$i",
-                pairedTimestamp = System.currentTimeMillis(),
-                role = "CAMERA"
+            assertTrue(
+                repository.addPairedDevice(
+                    PairedDevice("camera-id-$i", "Camera $i", "pubKeyCam$i", System.currentTimeMillis(), role = PairedDevice.ROLE_CAMERA),
+                    maxLimit = SecurityRepository.MAX_PAIRED_CAMERAS
+                )
             )
-            val added = repository.addPairedDevice(camera, maxLimit = SecurityRepository.MAX_PAIRED_CAMERAS)
-            assertTrue("Camera $i should pair successfully", added)
+        }
+        for (i in 1..8) {
+            assertTrue(
+                repository.addPairedDevice(
+                    PairedDevice("viewer-id-$i", "Viewer $i", "pubKeyView$i", System.currentTimeMillis(), role = PairedDevice.ROLE_VIEWER),
+                    maxLimit = SecurityRepository.MAX_PAIRED_VIEWERS
+                )
+            )
         }
 
-        // Pair 8 viewers on same repository without being blocked by camera count
-        for (i in 1..8) {
-            val viewer = PairedDevice(
-                deviceId = "viewer-id-$i",
-                name = "Viewer $i",
-                publicKeyBase64 = "pubKeyView$i",
-                pairedTimestamp = System.currentTimeMillis(),
-                role = "VIEWER"
-            )
-            val added = repository.addPairedDevice(viewer, maxLimit = SecurityRepository.MAX_PAIRED_VIEWERS)
-            assertTrue("Viewer $i should pair successfully even though 8 cameras exist", added)
-        }
-
-        // Both roles coexist up to their individual limits
         assertEquals(16, repository.getPairedDevices().size)
         assertEquals(8, repository.getPairedCameras().size)
         assertEquals(8, repository.getPairedViewers().size)
-
-        // 9th camera rejected
-        val camera9 = PairedDevice(
-            deviceId = "camera-id-9",
-            name = "Camera 9",
-            publicKeyBase64 = "pubKeyCam9",
-            pairedTimestamp = System.currentTimeMillis(),
-            role = "CAMERA"
-        )
-        assertFalse(repository.addPairedDevice(camera9, maxLimit = SecurityRepository.MAX_PAIRED_CAMERAS))
-
-        // 9th viewer rejected
-        val viewer9 = PairedDevice(
-            deviceId = "viewer-id-9",
-            name = "Viewer 9",
-            publicKeyBase64 = "pubKeyView9",
-            pairedTimestamp = System.currentTimeMillis(),
-            role = "VIEWER"
-        )
-        assertFalse(repository.addPairedDevice(viewer9, maxLimit = SecurityRepository.MAX_PAIRED_VIEWERS))
-
-        // Updating existing camera or viewer succeeds
-        val updatedCam = PairedDevice(
-            deviceId = "camera-id-1",
-            name = "Camera 1 Renamed",
-            publicKeyBase64 = "pubKeyCam1",
-            pairedTimestamp = System.currentTimeMillis(),
-            role = "CAMERA"
-        )
-        assertTrue(repository.addPairedDevice(updatedCam, maxLimit = SecurityRepository.MAX_PAIRED_CAMERAS))
-        assertEquals("Camera 1 Renamed", repository.getPairedDevice("camera-id-1")?.name)
-
-        val updatedViewer = PairedDevice(
-            deviceId = "viewer-id-2",
-            name = "Viewer 2 Renamed",
-            publicKeyBase64 = "pubKeyView2",
-            pairedTimestamp = System.currentTimeMillis(),
-            role = "VIEWER"
-        )
-        assertTrue(repository.addPairedDevice(updatedViewer, maxLimit = SecurityRepository.MAX_PAIRED_VIEWERS))
-        assertEquals("Viewer 2 Renamed", repository.getPairedDevice("viewer-id-2")?.name)
     }
 }

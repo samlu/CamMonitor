@@ -1,5 +1,6 @@
 package com.a0soft.gphone.camonitor.permission
 
+import com.a0soft.gphone.camonitor.MainActivity
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -211,5 +212,55 @@ class PermissionStateTest {
         assertFalse("Rationale dialog must be dismissed", manager.showRationaleDialog)
         assertTrue("Denied permissions list must be empty", manager.deniedPermissions.isEmpty())
         assertNull("Pending action must be consumed", manager.pendingAction)
+    }
+
+    @Test
+    fun testRequiredCameraPermissionsByApiLevel() {
+        assertEquals(
+            listOf("android.permission.CAMERA", "android.permission.RECORD_AUDIO"),
+            MainActivity.requiredCameraPermissions(32)
+        )
+        assertEquals(
+            listOf(
+                "android.permission.CAMERA",
+                "android.permission.RECORD_AUDIO",
+                "android.permission.POST_NOTIFICATIONS"
+            ),
+            MainActivity.requiredCameraPermissions(33)
+        )
+        assertEquals(
+            listOf(
+                "android.permission.CAMERA",
+                "android.permission.RECORD_AUDIO",
+                "android.permission.POST_NOTIFICATIONS"
+            ),
+            MainActivity.requiredCameraPermissions(36)
+        )
+        assertEquals(
+            listOf(
+                "android.permission.CAMERA",
+                "android.permission.RECORD_AUDIO",
+                "android.permission.POST_NOTIFICATIONS",
+                "android.permission.ACCESS_LOCAL_NETWORK"
+            ),
+            MainActivity.requiredCameraPermissions(37)
+        )
+    }
+
+    @Test
+    fun testRequiredViewerPermissionsByApiLevel() {
+        assertTrue(MainActivity.requiredViewerPermissions(36).isEmpty())
+        assertEquals(
+            listOf("android.permission.ACCESS_LOCAL_NETWORK"),
+            MainActivity.requiredViewerPermissions(37)
+        )
+        assertEquals(
+            listOf("android.permission.CAMERA"),
+            MainActivity.requiredViewerPairingPermissions(36)
+        )
+        assertEquals(
+            listOf("android.permission.CAMERA", "android.permission.ACCESS_LOCAL_NETWORK"),
+            MainActivity.requiredViewerPairingPermissions(37)
+        )
     }
 }

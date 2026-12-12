@@ -1,14 +1,9 @@
 package com.a0soft.gphone.camonitor.data.webrtc
 
 import android.content.Context
-import android.hardware.camera2.CameraCaptureSession
-import android.hardware.camera2.CameraDevice
-import android.hardware.camera2.CaptureRequest
-import android.os.Handler
-import android.util.Range
-import android.view.Surface
 import com.a0soft.gphone.camonitor.config.AppConfig
 import com.a0soft.gphone.camonitor.data.model.ControlCommand
+import com.a0soft.gphone.camonitor.data.security.ProtocolV2
 import com.a0soft.gphone.camonitor.log.AppLogger
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +13,12 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.webrtc.*
 import java.nio.ByteBuffer
+
+data class PeerConnectionStateEvent(
+    val peerId: String?,
+    val generation: Long,
+    val state: PeerConnection.PeerConnectionState
+)
 
 class WebRtcManager(private val context: Context) {
     private val tag = "WebRtcManager"
@@ -40,7 +41,7 @@ class WebRtcManager(private val context: Context) {
     private val peerConnections = java.util.concurrent.ConcurrentHashMap<String, PeerConnection>()
     private val peerConnectionStates = java.util.concurrent.ConcurrentHashMap<String, PeerConnection.PeerConnectionState>()
     private val peerConnectionGenerations = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    private val dataChannels = java.util.concurrent.ConcurrentHashMap<String, DataChannel>()
+    private val dataChannels = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CopyOnWriteArrayList<DataChannel>>()
 
     // Flows
     private val _incomingIceCandidates = MutableSharedFlow<Pair<String, IceCandidate>>(extraBufferCapacity = 32)
@@ -52,6 +53,11 @@ class WebRtcManager(private val context: Context) {
 
     private val _connectionState = MutableStateFlow(PeerConnection.PeerConnectionState.NEW)
     val connectionState: StateFlow<PeerConnection.PeerConnectionState> = _connectionState.asStateFlow()
+
+    private val _peerConnectionState = MutableStateFlow(
+        PeerConnectionStateEvent(null, 0L, PeerConnection.PeerConnectionState.NEW)
+    )
+    val peerConnectionState: StateFlow<PeerConnectionStateEvent> = _peerConnectionState.asStateFlow()
 
     private val _activeViewersCount = MutableStateFlow(0)
     val activeViewersCount: StateFlow<Int> = _activeViewersCount.asStateFlow()
@@ -395,7 +401,14 @@ class WebRtcManager(private val context: Context) {
             peerConnections.values.forEach { it.dispose() }
             peerConnections.clear()
             peerConnectionStates.clear()
-            dataChannels.values.forEach { it.dispose() }
+            dataChannels.values.forEach { list ->
+                list.forEach { dc ->
+                    runCatching {
+                        dc.unregisterObserver()
+                        dc.dispose()
+                    }
+                }
+            }
             dataChannels.clear()
             remoteDescriptionSetPeers.clear()
             _activeViewersCount.value = 0
@@ -414,63 +427,7 @@ class WebRtcManager(private val context: Context) {
     }
 
     fun setTorch(enabled: Boolean): Boolean {
-        cameraXCapturer?.let {
-            return it.setTorch(enabled)
-        }
-        val capturer = videoCapturer ?: return false
-        return try {
-            val cameraCapturerClass = capturer.javaClass.superclass ?: Class.forName("org.webrtc.CameraCapturer")
-            val sessionField = cameraCapturerClass.getDeclaredField("currentSession").apply {
-                isAccessible = true
-            }
-            val session = sessionField.get(capturer) ?: return false
-            val sessionClass = session.javaClass
-
-            val deviceField = sessionClass.getDeclaredField("cameraDevice").apply { isAccessible = true }
-            val sessionCaptureField = sessionClass.getDeclaredField("captureSession").apply { isAccessible = true }
-            val surfaceField = sessionClass.getDeclaredField("surface").apply { isAccessible = true }
-            val handlerField = sessionClass.getDeclaredField("cameraThreadHandler").apply { isAccessible = true }
-            val captureFormatField = sessionClass.getDeclaredField("captureFormat").apply { isAccessible = true }
-            val fpsUnitFactorField = sessionClass.getDeclaredField("fpsUnitFactor").apply { isAccessible = true }
-
-            val cameraDevice = deviceField.get(session) as? CameraDevice ?: return false
-            val captureSession = sessionCaptureField.get(session) as? CameraCaptureSession ?: return false
-            val surface = surfaceField.get(session) as? Surface ?: return false
-            val handler = handlerField.get(session) as? Handler ?: return false
-            val captureFormat = captureFormatField.get(session) as? CameraEnumerationAndroid.CaptureFormat
-            val fpsUnitFactor = fpsUnitFactorField.getInt(session)
-
-            handler.post {
-                try {
-                    val builder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
-                    if (captureFormat != null && fpsUnitFactor > 0) {
-                        val fpsRange = Range(
-                            captureFormat.framerate.min / fpsUnitFactor,
-                            captureFormat.framerate.max / fpsUnitFactor
-                        )
-                        builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
-                    }
-                    builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                    builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-                    builder.set(CaptureRequest.CONTROL_AE_LOCK, false)
-                    builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
-                    if (enabled) {
-                        builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
-                    } else {
-                        builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
-                    }
-                    builder.addTarget(surface)
-                    captureSession.setRepeatingRequest(builder.build(), null, handler)
-                    AppLogger.i(tag, "Torch mode successfully updated on active Camera2Session: enabled=$enabled")
-                } catch (e: Exception) {
-                    AppLogger.e(tag, "Failed to update torch on active Camera2Session", e)
-                }
-            }
-            true
-        } catch (e: Exception) {
-            AppLogger.w(tag, "Failed accessing Camera2Session for torch: ${e.message}")
-            false
-        }
+        return cameraXCapturer?.setTorch(enabled) ?: false
     }
 
     // ----------------------------------------------------
@@ -522,6 +479,7 @@ class WebRtcManager(private val context: Context) {
                 AppLogger.i(tag, "ConnectionChange for $peerId: $newState")
                 peerConnectionStates[peerId] = newState
                 _connectionState.value = newState
+                _peerConnectionState.value = PeerConnectionStateEvent(peerId, pcGen, newState)
                 if (newState == PeerConnection.PeerConnectionState.DISCONNECTED ||
                     newState == PeerConnection.PeerConnectionState.FAILED ||
                     newState == PeerConnection.PeerConnectionState.CLOSED
@@ -600,6 +558,8 @@ class WebRtcManager(private val context: Context) {
 
             peerConnections[peerId] = pc
             peerConnectionStates[peerId] = PeerConnection.PeerConnectionState.NEW
+            _connectionState.value = PeerConnection.PeerConnectionState.NEW
+            _peerConnectionState.value = PeerConnectionStateEvent(peerId, pcGen, PeerConnection.PeerConnectionState.NEW)
             updateActiveViewersCount()
         }
 
@@ -607,7 +567,10 @@ class WebRtcManager(private val context: Context) {
     }
 
     private fun setupDataChannel(peerId: String, dc: DataChannel) {
-        dataChannels[peerId] = dc
+        val list = dataChannels.getOrPut(peerId) { java.util.concurrent.CopyOnWriteArrayList() }
+        if (list.none { it === dc }) {
+            list.add(dc)
+        }
         fun sendInitialStatusIfOpen() {
             if (dc.state() == DataChannel.State.OPEN) {
                 val isCamera = localVideoTrack != null
@@ -672,17 +635,27 @@ class WebRtcManager(private val context: Context) {
             override fun onBufferedAmountChange(previousAmount: Long) {}
 
             override fun onStateChange() {
-                AppLogger.i(tag, "DataChannel state for $peerId: ${dc.state()}")
-                sendInitialStatusIfOpen()
+                val state = dc.state()
+                AppLogger.i(tag, "DataChannel state for $peerId: $state")
+                if (state == DataChannel.State.CLOSED) {
+                    dataChannels[peerId]?.removeAll { it === dc }
+                } else {
+                    sendInitialStatusIfOpen()
+                }
             }
 
             override fun onMessage(buffer: DataChannel.Buffer) {
-                val data = ByteArray(buffer.data.remaining())
+                val remaining = buffer.data.remaining()
+                if (remaining > ProtocolV2.MAX_DATACHANNEL_BYTES) {
+                    AppLogger.w(tag, "Dropped oversized DataChannel message from $peerId ($remaining bytes)")
+                    return
+                }
+                val data = ByteArray(remaining)
                 buffer.data.get(data)
                 val jsonStr = String(data, Charsets.UTF_8)
                 val cmd = ControlCommand.fromJson(jsonStr)
                 if (cmd != null) {
-                    AppLogger.i(tag, "Received DataChannel command from $peerId: $jsonStr")
+                    AppLogger.i(tag, "Received DataChannel command from $peerId: ${jsonStr.take(200)}")
                     if (cmd is ControlCommand.FpsReport) {
                         _remoteStreamFps.value = cmd.fps
                     }
@@ -706,8 +679,8 @@ class WebRtcManager(private val context: Context) {
     }
 
     fun sendDataChannelCommand(peerId: String, cmd: ControlCommand): Boolean {
-        val dc = dataChannels[peerId] ?: return false
-        if (dc.state() != DataChannel.State.OPEN) return false
+        val list = dataChannels[peerId] ?: return false
+        val dc = list.lastOrNull { it.state() == DataChannel.State.OPEN } ?: return false
         val bytes = cmd.toJson().toByteArray(Charsets.UTF_8)
         val buffer = DataChannel.Buffer(ByteBuffer.wrap(bytes), false)
         return dc.send(buffer)
@@ -839,7 +812,14 @@ class WebRtcManager(private val context: Context) {
     internal fun getPendingRemoteIceCandidates(peerId: String): List<IceCandidate>? = pendingRemoteIceCandidates[peerId]?.toList()
 
     fun addRemoteIceCandidate(peerId: String, candidate: IceCandidate) {
+        if (ProtocolV2.isDisallowedLoopbackIceCandidate(candidate.sdp)) {
+            AppLogger.d(tag, "Filtered disallowed remote loopback ICE candidate from $peerId")
+            return
+        }
         val seen = addedRemoteIceCandidates.getOrPut(peerId) { java.util.concurrent.ConcurrentHashMap.newKeySet() }
+        if (seen.size >= ProtocolV2.MAX_ICE_CANDIDATES_PER_PEER) {
+            return
+        }
         val candidateKey = "${candidate.sdpMid}:${candidate.sdpMLineIndex}:${candidate.sdp}"
         if (!seen.add(candidateKey)) {
             // Duplicate candidate ignored
@@ -859,6 +839,9 @@ class WebRtcManager(private val context: Context) {
             }
         } else {
             val list = pendingRemoteIceCandidates.getOrPut(peerId) { java.util.concurrent.CopyOnWriteArrayList() }
+            if (list.size >= ProtocolV2.MAX_ICE_CANDIDATES_PER_PEER) {
+                return
+            }
             list.add(candidate)
             AppLogger.i(tag, "Buffered remote ICE candidate for $peerId: type=$typeMatch, mid=${candidate.sdpMid} (pending count=${list.size}, pc=${if (pc != null) "exists(waiting remoteDesc)" else "null"})")
             if (remoteDescriptionSetPeers.contains(peerId)) {
@@ -900,6 +883,8 @@ class WebRtcManager(private val context: Context) {
 
     fun getPeerConnectionState(peerId: String): PeerConnection.PeerConnectionState? = peerConnectionStates[peerId]
 
+    fun getPeerConnectionGeneration(peerId: String): Long = peerConnectionGenerations[peerId] ?: 0L
+
     fun closePeer(peerId: String, keepPendingCandidates: Boolean = false) {
         peerConnectionGenerations.merge(peerId, 1L, Long::plus)
         peerConnectionStates.remove(peerId)
@@ -920,7 +905,12 @@ class WebRtcManager(private val context: Context) {
         if (activePttPeers.remove(peerId)) {
             _isPttReceiving.value = activePttPeers.isNotEmpty()
         }
-        dataChannels.remove(peerId)?.dispose()
+        dataChannels.remove(peerId)?.forEach { dc ->
+            runCatching {
+                dc.unregisterObserver()
+                dc.dispose()
+            }
+        }
         peerConnections.remove(peerId)?.dispose()
         if (localVideoTrack == null || peerConnections.isEmpty()) {
             remoteVideoTrack?.removeSink(remoteVideoSink)
@@ -928,6 +918,10 @@ class WebRtcManager(private val context: Context) {
         }
         remoteAudioTracks.remove(peerId)
         remoteAudioTrack = remoteAudioTracks.values.firstOrNull()
+        if (_peerConnectionState.value.peerId == peerId || peerConnections.isEmpty()) {
+            _connectionState.value = PeerConnection.PeerConnectionState.NEW
+            _peerConnectionState.value = PeerConnectionStateEvent(null, 0L, PeerConnection.PeerConnectionState.NEW)
+        }
         updateActiveViewersCount()
         AppLogger.i(tag, "Closed WebRTC connection with $peerId")
     }
@@ -935,6 +929,9 @@ class WebRtcManager(private val context: Context) {
     fun closeAll() {
         peerConnections.keys.forEach { peerConnectionGenerations.merge(it, 1L, Long::plus) }
         peerConnectionStates.clear()
+        _connectionState.value = PeerConnection.PeerConnectionState.NEW
+        _peerConnectionState.value = PeerConnectionStateEvent(null, 0L, PeerConnection.PeerConnectionState.NEW)
+        _remoteStreamFps.value = AppConfig.VIDEO_TARGET_FPS
         remoteDescriptionSetPeers.clear()
         activePttPeers.clear()
         _isPttReceiving.value = false
@@ -942,7 +939,14 @@ class WebRtcManager(private val context: Context) {
         stopViewerAudioCapture()
         pendingRemoteIceCandidates.clear()
         addedRemoteIceCandidates.clear()
-        dataChannels.values.forEach { it.dispose() }
+        dataChannels.values.forEach { list ->
+            list.forEach { dc ->
+                runCatching {
+                    dc.unregisterObserver()
+                    dc.dispose()
+                }
+            }
+        }
         dataChannels.clear()
         peerConnections.values.forEach { it.dispose() }
         peerConnections.clear()

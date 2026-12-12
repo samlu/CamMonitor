@@ -76,7 +76,7 @@ class UpdatePreferenceManager(context: Context) {
         val version = prefs.getString(KEY_CACHED_VERSION, null) ?: return null
         val tag = prefs.getString(KEY_CACHED_TAG, "v$version") ?: "v$version"
         val title = prefs.getString(KEY_CACHED_TITLE, "CamMonitor $tag") ?: "CamMonitor $tag"
-        val url = prefs.getString(KEY_CACHED_URL, AppConfig.GITHUB_RELEASES_URL) ?: ""
+        val url = ReleaseChecker.sanitizeReleaseUrl(prefs.getString(KEY_CACHED_URL, AppConfig.GITHUB_RELEASES_URL))
         val notes = prefs.getString(KEY_CACHED_NOTES, "") ?: ""
         return ReleaseInfo(
             versionName = version,

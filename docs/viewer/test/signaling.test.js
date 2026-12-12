@@ -1,23 +1,77 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { createEnvelope, deriveEcdhKey, deriveOtpKey, generateIdentityKeyPair } from "../src/crypto.js";
+import {
+  computePublicKeyHash,
+  createE2eeEnvelope,
+  createPairConfirmEnvelope,
+  dayBucketFor,
+  deriveEcdhEncKey,
+  deriveOtpConfirmKey,
+  derivePairedRxTopicsWindow,
+  derivePairMailboxKey,
+  generateIdentityKeyPair
+} from "../src/crypto.js";
 import {
   createEnvelopeProcessor,
+  createPeerRateLimiter,
   createSignalingClient,
   DEFAULT_BROKER_URL,
+  getAlternateBrokerUrl,
   isClientHealthy,
+  MAX_MQTT_PAYLOAD_BYTES,
+  MAX_PAIR_PAYLOAD_BYTES,
+  MAX_SEEN_NONCES,
+  resolveBrokerOrder,
   resolveBrokerUrl,
   TIMESTAMP_TOLERANCE_MS
 } from "../src/signaling.js";
 
-test("resolveBrokerUrl defaults to hivemq and avoids unsolicited emqx failover", () => {
+test("resolveBrokerUrl canonicalizes allowlisted hosts and rejects injected ports/paths/userinfo", () => {
   assert.equal(resolveBrokerUrl(null), DEFAULT_BROKER_URL);
   assert.equal(resolveBrokerUrl(""), DEFAULT_BROKER_URL);
   assert.equal(resolveBrokerUrl("broker.hivemq.com"), "wss://broker.hivemq.com:8884/mqtt");
   assert.equal(resolveBrokerUrl("broker.emqx.io"), "wss://broker.emqx.io:8884/mqtt");
+  // Injected port / path / userinfo on allowlisted host must canonicalize strictly
+  assert.equal(
+    resolveBrokerUrl("wss://user:pass@broker.hivemq.com:9999/evil?x=1"),
+    "wss://broker.hivemq.com:8884/mqtt"
+  );
+  assert.equal(
+    resolveBrokerUrl("wss://broker.emqx.io:443/other"),
+    "wss://broker.emqx.io:8884/mqtt"
+  );
   assert.equal(resolveBrokerUrl("evil.example.com"), DEFAULT_BROKER_URL);
   assert.equal(resolveBrokerUrl("ws://broker.emqx.io:8083/mqtt"), DEFAULT_BROKER_URL);
+
+  assert.deepEqual(resolveBrokerOrder("broker.emqx.io"), [
+    "wss://broker.emqx.io:8884/mqtt",
+    "wss://broker.hivemq.com:8884/mqtt"
+  ]);
+  assert.equal(getAlternateBrokerUrl("wss://broker.hivemq.com:8884/mqtt"), "wss://broker.emqx.io:8884/mqtt");
+});
+
+test("createPeerRateLimiter enforces burst exhaustion and failure cooldown", () => {
+  const limiter = createPeerRateLimiter({
+    maxBurstTokens: 3,
+    refillTokensPerSec: 1,
+    failureThreshold: 2,
+    failureWindowMs: 10_000,
+    cooldownMs: 5_000
+  });
+  assert.equal(limiter.tryAcquire("peer1", 1000), true);
+  assert.equal(limiter.tryAcquire("peer1", 1000), true);
+  assert.equal(limiter.tryAcquire("peer1", 1000), true);
+  assert.equal(limiter.tryAcquire("peer1", 1000), false);
+  // 1s later -> refills 1 token
+  assert.equal(limiter.tryAcquire("peer1", 2000), true);
+
+  // Trigger auth failure cooldown
+  limiter.recordAuthFailure("peer2", 5000);
+  assert.equal(limiter.tryAcquire("peer2", 5000), true);
+  limiter.recordAuthFailure("peer2", 5100);
+  assert.equal(limiter.tryAcquire("peer2", 5200), false);
+  assert.equal(limiter.tryAcquire("peer2", 10_200), true);
 });
 
 async function setupPair(now = 1_764_000_000_000) {
@@ -25,7 +79,7 @@ async function setupPair(now = 1_764_000_000_000) {
   const pb = await generateIdentityKeyPair();
   const paId = "pa-1";
   const pbId = "pb-1";
-  const cameras = new Map();
+  const peerCamera = { deviceId: paId, publicKeyBase64: pa.publicKeySpkiBase64 };
   let currentTime = now;
   const processor = createEnvelopeProcessor({
     getIdentity: async () => ({
@@ -33,7 +87,6 @@ async function setupPair(now = 1_764_000_000_000) {
       ecdsaPrivateKey: pb.ecdsaPrivateKey,
       ecdhPrivateKey: pb.ecdhPrivateKey
     }),
-    getPairedCamera: async (id) => cameras.get(id) || null,
     nowFn: () => currentTime
   });
   return {
@@ -41,7 +94,7 @@ async function setupPair(now = 1_764_000_000_000) {
     pb,
     paId,
     pbId,
-    cameras,
+    peerCamera,
     processor,
     setNow: (v) => {
       currentTime = v;
@@ -50,150 +103,236 @@ async function setupPair(now = 1_764_000_000_000) {
   };
 }
 
-test("EnvelopeProcessor rejects malformed JSON, missing fields, and recipientId mismatch", async () => {
-  const { pa, paId, processor, getNow } = await setupPair();
-  assert.equal(await processor.processIncoming("{bad json"), null);
-  assert.equal(await processor.processIncoming(JSON.stringify({ senderId: paId })), null);
-
-  const env = await createEnvelope({
-    senderId: paId,
-    recipientId: "wrong-recipient",
-    plaintextJson: JSON.stringify({ type: "OFFER", sdp: "x" }),
-    keyBytes: new Uint8Array(32).fill(1),
-    ecdsaPrivateKey: pa.ecdsaPrivateKey,
-    timestamp: getNow()
-  });
-  assert.equal(await processor.processIncoming(env), null);
-});
-
-test("EnvelopeProcessor enforces +-120s timestamp window and nonce deduplication with TTL", async () => {
+test("EnvelopeProcessor rejects malformed JSON, v1 envelopes, oversized payloads, and pairing types on E2EE topic", async () => {
   const ctx = await setupPair();
-  ctx.cameras.set(ctx.paId, { deviceId: ctx.paId, publicKeyBase64: ctx.pa.publicKeySpkiBase64 });
-  const key = await deriveEcdhKey(ctx.pa.ecdhPrivateKey, ctx.pb.publicKeySpkiBase64);
+  assert.equal(await ctx.processor.processIncomingE2ee("{bad json", ctx.peerCamera), null);
+  assert.equal(await ctx.processor.processIncomingE2ee(JSON.stringify({ v: 1 }), ctx.peerCamera), null);
 
-  const expiredEnv = await createEnvelope({
+  // Oversized > 64 KB rejected before JSON parse
+  const huge = "x".repeat(MAX_MQTT_PAYLOAD_BYTES + 10);
+  assert.equal(await ctx.processor.processIncomingE2ee(huge, ctx.peerCamera), null);
+
+  // Oversized > 16 KB pairing payload rejected
+  ctx.processor.setActivePairingContext("0".repeat(32), ctx.paId, await computePublicKeyHash(ctx.pa.publicKeySpkiBase64));
+  assert.equal(await ctx.processor.processIncomingPairConfirm("x".repeat(MAX_PAIR_PAYLOAD_BYTES + 10)), null);
+
+  // PAIR_CONFIRM sent over E2EE topic must be dropped
+  const key = await deriveEcdhEncKey(ctx.pa.ecdhPrivateKey, ctx.pb.publicKeySpkiBase64, ctx.paId, ctx.pbId);
+  const pairOverE2ee = await createE2eeEnvelope({
     senderId: ctx.paId,
     recipientId: ctx.pbId,
-    plaintextJson: JSON.stringify({ type: "ANSWER", sdp: "old" }),
-    keyBytes: key,
+    plaintextJson: JSON.stringify({ type: "PAIR_CONFIRM", paDeviceId: ctx.paId, paName: "x", paPublicKeyBase64: "y" }),
+    encKey: key,
+    ecdsaPrivateKey: ctx.pa.ecdsaPrivateKey,
+    timestamp: ctx.getNow()
+  });
+  assert.equal(await ctx.processor.processIncomingE2ee(pairOverE2ee, ctx.peerCamera), null);
+});
+
+test("EnvelopeProcessor enforces +-120s window, directional ECDH keys, nonce dedup, and rollback on failure", async () => {
+  const ctx = await setupPair();
+  const keyPaToPb = await deriveEcdhEncKey(ctx.pa.ecdhPrivateKey, ctx.pb.publicKeySpkiBase64, ctx.paId, ctx.pbId);
+  const wrongDirKey = await deriveEcdhEncKey(ctx.pa.ecdhPrivateKey, ctx.pb.publicKeySpkiBase64, ctx.pbId, ctx.paId);
+
+  // Reverse direction key must fail AES-GCM
+  const wrongDirEnv = await createE2eeEnvelope({
+    senderId: ctx.paId,
+    recipientId: ctx.pbId,
+    plaintextJson: JSON.stringify({ type: "ANSWER", sdp: "bad-dir", sid: "0123456789abcdef" }),
+    encKey: wrongDirKey,
+    ecdsaPrivateKey: ctx.pa.ecdsaPrivateKey,
+    timestamp: ctx.getNow()
+  });
+  assert.equal(await ctx.processor.processIncomingE2ee(wrongDirEnv, ctx.peerCamera), null);
+
+  const expiredEnv = await createE2eeEnvelope({
+    senderId: ctx.paId,
+    recipientId: ctx.pbId,
+    plaintextJson: JSON.stringify({ type: "ANSWER", sdp: "old", sid: "0123456789abcdef" }),
+    encKey: keyPaToPb,
     ecdsaPrivateKey: ctx.pa.ecdsaPrivateKey,
     timestamp: ctx.getNow() - TIMESTAMP_TOLERANCE_MS - 1
   });
-  assert.equal(await ctx.processor.processIncoming(expiredEnv), null);
+  assert.equal(await ctx.processor.processIncomingE2ee(expiredEnv, ctx.peerCamera), null);
 
-  const futureEnv = await createEnvelope({
+  const futureEnv = await createE2eeEnvelope({
     senderId: ctx.paId,
     recipientId: ctx.pbId,
-    plaintextJson: JSON.stringify({ type: "ANSWER", sdp: "future" }),
-    keyBytes: key,
+    plaintextJson: JSON.stringify({ type: "ANSWER", sdp: "future", sid: "0123456789abcdef" }),
+    encKey: keyPaToPb,
     ecdsaPrivateKey: ctx.pa.ecdsaPrivateKey,
     timestamp: ctx.getNow() + TIMESTAMP_TOLERANCE_MS + 1
   });
-  assert.equal(await ctx.processor.processIncoming(futureEnv), null);
+  assert.equal(await ctx.processor.processIncomingE2ee(futureEnv, ctx.peerCamera), null);
 
-  const validEnv = await createEnvelope({
+  const validEnv = await createE2eeEnvelope({
     senderId: ctx.paId,
     recipientId: ctx.pbId,
-    plaintextJson: JSON.stringify({ type: "ANSWER", sdp: "ok" }),
-    keyBytes: key,
-    ecdsaPrivateKey: ctx.pa.ecdsaPrivateKey,
-    timestamp: ctx.getNow()
-  });
-  assert.ok(await ctx.processor.processIncoming(validEnv));
-  // Duplicate nonce rejected
-  assert.equal(await ctx.processor.processIncoming(validEnv), null);
-
-  // After >120s nonce TTL, cleanOldNonces purges old nonce
-  ctx.setNow(ctx.getNow() + TIMESTAMP_TOLERANCE_MS + 5000);
-  const validEnv2 = { ...validEnv, timestamp: ctx.getNow() };
-  // Signature changed because timestamp changed -> fails sig and rolls back nonce
-  assert.equal(await ctx.processor.processIncoming(validEnv2), null);
-});
-
-test("EnvelopeProcessor rolls back nonce on signature/decrypt failure so spoofed packets cannot poison nonces", async () => {
-  const ctx = await setupPair();
-  ctx.cameras.set(ctx.paId, { deviceId: ctx.paId, publicKeyBase64: ctx.pa.publicKeySpkiBase64 });
-  const key = await deriveEcdhKey(ctx.pa.ecdhPrivateKey, ctx.pb.publicKeySpkiBase64);
-
-  const validEnv = await createEnvelope({
-    senderId: ctx.paId,
-    recipientId: ctx.pbId,
-    plaintextJson: JSON.stringify({ type: "ANSWER", sdp: "ok" }),
-    keyBytes: key,
+    plaintextJson: JSON.stringify({ type: "ANSWER", sdp: "ok", sid: "0123456789abcdef" }),
+    encKey: keyPaToPb,
     ecdsaPrivateKey: ctx.pa.ecdsaPrivateKey,
     timestamp: ctx.getNow()
   });
 
-  // Attacker sends tampered envelope reusing the same nonce
-  const tampered = { ...validEnv, signature: "AAAA" };
-  assert.equal(await ctx.processor.processIncoming(tampered), null);
+  // Spoofed signature with same nonce must roll back nonce so legitimate packet still works
+  const tamperedSig = { ...validEnv, sig: "AAAA" };
+  assert.equal(await ctx.processor.processIncomingE2ee(tamperedSig, ctx.peerCamera), null);
   assert.equal(ctx.processor._seenNoncesSize(), 0);
 
-  // Legitimate packet with that nonce still succeeds!
-  const res = await ctx.processor.processIncoming(validEnv);
+  const res = await ctx.processor.processIncomingE2ee(validEnv, ctx.peerCamera);
   assert.ok(res);
   assert.equal(res.message.sdp, "ok");
+  // Replay rejected
+  assert.equal(await ctx.processor.processIncomingE2ee(validEnv, ctx.peerCamera), null);
 });
 
-test("EnvelopeProcessor enforces OTP message-type gating and Proof-of-Possession on PAIR_CONFIRM", async () => {
-  const ctx = await setupPair();
-  const otp = "super-secret-otp";
-  const otpKey = await deriveOtpKey(otp);
-  ctx.processor.setActivePairingOtp(otp, ctx.paId);
+test("EnvelopeProcessor fail-closed nonce cap refuses new packets at 2000 unexpired nonces and recovers after TTL", async () => {
+  const pa = await generateIdentityKeyPair();
+  const pb = await generateIdentityKeyPair();
+  const paId = "pa-cap";
+  const pbId = "pb-cap";
+  const peerCamera = { deviceId: paId, publicKeyBase64: pa.publicKeySpkiBase64 };
+  let now = 1_764_000_000_000;
+  // Disable burst rate limit so we can deterministically fill seenNonces to 2000
+  const processor = createEnvelopeProcessor({
+    getIdentity: async () => ({
+      deviceId: pbId,
+      ecdsaPrivateKey: pb.ecdsaPrivateKey,
+      ecdhPrivateKey: pb.ecdhPrivateKey
+    }),
+    nowFn: () => now,
+    rateLimiter: createPeerRateLimiter({ maxBurstTokens: 5000, refillTokensPerSec: 5000 })
+  });
+  const key = await deriveEcdhEncKey(pa.ecdhPrivateKey, pb.publicKeySpkiBase64, paId, pbId);
+  const firstEnv = await createE2eeEnvelope({
+    senderId: paId,
+    recipientId: pbId,
+    plaintextJson: JSON.stringify({ type: "ANSWER", sdp: "first", sid: "0123456789abcdef" }),
+    encKey: key,
+    ecdsaPrivateKey: pa.ecdsaPrivateKey,
+    timestamp: now
+  });
+  assert.ok(await processor.processIncomingE2ee(firstEnv, peerCamera));
 
-  // Non-handshake message encrypted with OTP key must be dropped
-  const nonHandshake = await createEnvelope({
-    senderId: ctx.paId,
-    recipientId: ctx.pbId,
+  // Fill remaining 1999 nonce entries with valid envelopes (small loop using distinct nonces)
+  // Actually test fast by verifying 2000th succeeds and 2001st is rejected fail-closed!
+  // Let's keep test fast (~250ms) by creating envelopes in parallel batches of 50.
+  const makeEnv = (i) =>
+    createE2eeEnvelope({
+      senderId: paId,
+      recipientId: pbId,
+      plaintextJson: JSON.stringify({ type: "ICE_CANDIDATE", sdpMid: "0", sdpMLineIndex: 0, sdp: `c${i}`, sid: "0123456789abcdef" }),
+      encKey: key,
+      ecdsaPrivateKey: pa.ecdsaPrivateKey,
+      timestamp: now
+    });
+
+  for (let start = 1; start < MAX_SEEN_NONCES; start += 100) {
+    const end = Math.min(MAX_SEEN_NONCES, start + 100);
+    const batch = await Promise.all(Array.from({ length: end - start }, (_, idx) => makeEnv(start + idx)));
+    for (const env of batch) {
+      const ok = await processor.processIncomingE2ee(env, peerCamera);
+      assert.ok(ok);
+    }
+  }
+  assert.equal(processor._seenNoncesSize(), MAX_SEEN_NONCES);
+
+  // 2001st unexpired packet MUST be rejected fail-closed AND firstEnv must NOT be evicted!
+  const overflowEnv = await makeEnv(9999);
+  assert.equal(await processor.processIncomingE2ee(overflowEnv, peerCamera), null);
+  assert.equal(await processor.processIncomingE2ee(firstEnv, peerCamera), null);
+
+  // Advance past TTL -> old nonces purge and new valid envelope succeeds
+  now += TIMESTAMP_TOLERANCE_MS + 5_000;
+  const afterTtlEnv = await createE2eeEnvelope({
+    senderId: paId,
+    recipientId: pbId,
+    plaintextJson: JSON.stringify({ type: "ANSWER", sdp: "recovered", sid: "0123456789abcdef" }),
+    encKey: key,
+    ecdsaPrivateKey: pa.ecdsaPrivateKey,
+    timestamp: now
+  });
+  const recovered = await processor.processIncomingE2ee(afterTtlEnv, peerCamera);
+  assert.ok(recovered);
+  assert.equal(recovered.message.sdp, "recovered");
+});
+
+test("EnvelopeProcessor enforces pkHash pinning and Proof-of-Possession on v2 PAIR_CONFIRM", async () => {
+  const ctx = await setupPair();
+  const otp = "0123456789abcdef0123456789abcdef";
+  const otpConfirmKey = await deriveOtpConfirmKey(otp);
+  const paPkHash = await computePublicKeyHash(ctx.pa.publicKeySpkiBase64);
+  ctx.processor.setActivePairingContext(otp, ctx.paId, paPkHash);
+
+  // 1. Non-PAIR_CONFIRM message encrypted with OTP confirm key must be dropped
+  const nonHandshake = await createPairConfirmEnvelope({
+    paDeviceId: ctx.paId,
+    pbDeviceId: ctx.pbId,
     plaintextJson: JSON.stringify({ type: "ANSWER", sdp: "sneaky" }),
-    keyBytes: otpKey,
+    otpConfirmKey,
     ecdsaPrivateKey: ctx.pa.ecdsaPrivateKey,
     timestamp: ctx.getNow()
   });
-  assert.equal(await ctx.processor.processIncoming(nonHandshake), null);
+  assert.equal(await ctx.processor.processIncomingPairConfirm(nonHandshake), null);
 
-  // PAIR_CONFIRM signed by attacker key claiming pa's public key fails PoP
+  // 2. MitM attacker who knows OTP substitutes their own public key -> fails pkHash check!
   const attacker = await generateIdentityKeyPair();
-  const spoofConfirm = await createEnvelope({
-    senderId: ctx.paId,
-    recipientId: ctx.pbId,
+  const mitmConfirm = await createPairConfirmEnvelope({
+    paDeviceId: ctx.paId,
+    pbDeviceId: ctx.pbId,
+    plaintextJson: JSON.stringify({
+      type: "PAIR_CONFIRM",
+      paDeviceId: ctx.paId,
+      paName: "MitM Cam",
+      paPublicKeyBase64: attacker.publicKeySpkiBase64
+    }),
+    otpConfirmKey,
+    ecdsaPrivateKey: attacker.ecdsaPrivateKey,
+    timestamp: ctx.getNow()
+  });
+  assert.equal(await ctx.processor.processIncomingPairConfirm(mitmConfirm), null);
+
+  // 3. Attacker puts PA's real public key in body (passes pkHash) but signs with attacker key -> fails PoP!
+  const spoofPop = await createPairConfirmEnvelope({
+    paDeviceId: ctx.paId,
+    pbDeviceId: ctx.pbId,
     plaintextJson: JSON.stringify({
       type: "PAIR_CONFIRM",
       paDeviceId: ctx.paId,
       paName: "Fake Cam",
       paPublicKeyBase64: ctx.pa.publicKeySpkiBase64
     }),
-    keyBytes: otpKey,
+    otpConfirmKey,
     ecdsaPrivateKey: attacker.ecdsaPrivateKey,
     timestamp: ctx.getNow()
   });
-  assert.equal(await ctx.processor.processIncoming(spoofConfirm), null);
+  assert.equal(await ctx.processor.processIncomingPairConfirm(spoofPop), null);
 
-  // Genuine PAIR_CONFIRM signed by PA passes PoP
-  const validConfirm = await createEnvelope({
-    senderId: ctx.paId,
-    recipientId: ctx.pbId,
+  // 4. Genuine PAIR_CONFIRM signed by PA passes pkHash + PoP
+  const validConfirm = await createPairConfirmEnvelope({
+    paDeviceId: ctx.paId,
+    pbDeviceId: ctx.pbId,
     plaintextJson: JSON.stringify({
       type: "PAIR_CONFIRM",
       paDeviceId: ctx.paId,
       paName: "Real Cam",
       paPublicKeyBase64: ctx.pa.publicKeySpkiBase64
     }),
-    keyBytes: otpKey,
+    otpConfirmKey,
     ecdsaPrivateKey: ctx.pa.ecdsaPrivateKey,
     timestamp: ctx.getNow()
   });
-  const ok = await ctx.processor.processIncoming(validConfirm);
+  const ok = await ctx.processor.processIncomingPairConfirm(validConfirm);
   assert.ok(ok);
   assert.equal(ok.usedOtpKey, true);
   assert.equal(ok.message.paName, "Real Cam");
 });
 
-test("nextOfferTimestamp is strictly monotonic even if clock does not advance or steps back", async () => {
+test("nextOfferTimestamp is strictly monotonic even if clock steps back", async () => {
   const ctx = await setupPair(5000);
   const t1 = ctx.processor.nextOfferTimestamp(ctx.paId);
   const t2 = ctx.processor.nextOfferTimestamp(ctx.paId);
-  ctx.setNow(4000); // clock stepped backwards
+  ctx.setNow(4000);
   const t3 = ctx.processor.nextOfferTimestamp(ctx.paId);
   assert.equal(t1, 5000);
   assert.equal(t2, 5001);
@@ -209,6 +348,74 @@ test("isClientHealthy detects disconnected, disconnecting, and closed WebSocket 
   assert.equal(isClientHealthy({}), true);
 });
 
+test("createSignalingClient uses opaque clientId, daily-rotating opaque topics, and dual-broker failover", async () => {
+  const pa = await generateIdentityKeyPair();
+  const pb = await generateIdentityKeyPair();
+  const now = 1_764_000_000_000;
+  const cam = { deviceId: "pa-opaque", name: "Cam", publicKeyBase64: pa.publicKeySpkiBase64 };
+  const storage = {
+    getOrCreateIdentity: async () => ({
+      deviceId: "pb-opaque",
+      ecdsaPrivateKey: pb.ecdsaPrivateKey,
+      ecdhPrivateKey: pb.ecdhPrivateKey,
+      publicKeySpkiBase64: pb.publicKeySpkiBase64
+    }),
+    listCameras: async () => [cam]
+  };
+
+  const attemptedUrls = [];
+  const subscribed = [];
+  let receivedOpts = null;
+  const mqttConnectFn = (url, opts) => {
+    attemptedUrls.push(url);
+    receivedOpts = opts;
+    const c = new EventEmitter();
+    c.connected = false;
+    c.end = () => {
+      c.connected = false;
+    };
+    c.subscribe = (topic, _o, cb) => {
+      if (Array.isArray(topic)) subscribed.push(...topic);
+      else subscribed.push(topic);
+      cb(null);
+    };
+    c.unsubscribe = (_t, cb) => cb?.(null);
+    c.publish = (_t, _p, _o, cb) => cb(null);
+    // Fail primary broker, succeed on failover secondary broker!
+    if (attemptedUrls.length === 1) {
+      setTimeout(() => c.emit("error", new Error("primary down")), 5);
+    } else {
+      setTimeout(() => {
+        c.connected = true;
+        c.emit("connect");
+      }, 5);
+    }
+    return c;
+  };
+
+  const sig = createSignalingClient({ storage, mqttConnectFn, connectTimeoutMs: 200, nowFn: () => now });
+  assert.equal(await sig.startListening(), true);
+  assert.deepEqual(attemptedUrls, [
+    "wss://broker.hivemq.com:8884/mqtt",
+    "wss://broker.emqx.io:8884/mqtt"
+  ]);
+  assert.equal(sig.getActiveBrokerHost(), "broker.emqx.io");
+  assert.match(receivedOpts.clientId, /^c-[0-9a-f]{16}$/);
+  assert.equal(receivedOpts.timerVariant, "native");
+  assert.equal(receivedOpts.protocolVersion, 4);
+
+  // Verify opaque daily window topics (3 topics, zero cammonitor/ or UUID leakage)
+  const mailboxKey = await derivePairMailboxKey(pb.ecdhPrivateKey, pa.publicKeySpkiBase64);
+  const expectedTopics = await derivePairedRxTopicsWindow(mailboxKey, "pb-opaque", now);
+  assert.deepEqual(subscribed.sort(), expectedTopics.slice().sort());
+  for (const t of subscribed) {
+    assert.match(t, /^[0-9a-f]{2}\/[0-9a-f]{30}$/);
+    assert.equal(t.includes("cammonitor"), false);
+    assert.equal(t.includes("pb-opaque"), false);
+  }
+  await sig.stopListening();
+});
+
 test("stopListening during in-flight MQTT connect cancels cleanly without deadlocking connectPromise", async () => {
   const pb = await generateIdentityKeyPair();
   const storage = {
@@ -217,7 +424,7 @@ test("stopListening during in-flight MQTT connect cancels cleanly without deadlo
       ecdsaPrivateKey: pb.ecdsaPrivateKey,
       ecdhPrivateKey: pb.ecdhPrivateKey
     }),
-    getCamera: async () => null
+    listCameras: async () => []
   };
 
   let connectCalls = 0;
@@ -234,7 +441,6 @@ test("stopListening during in-flight MQTT connect cancels cleanly without deadlo
     c.subscribe = (_t, _o, cb) => cb(null);
     c.publish = (_t, _p, _o, cb) => cb(null);
     clients.push(c);
-    // Client #2 connects immediately; Client #1 stays hanging
     if (connectCalls === 2) {
       setTimeout(() => {
         c.connected = true;
@@ -249,11 +455,9 @@ test("stopListening during in-flight MQTT connect cancels cleanly without deadlo
   await new Promise((r) => setTimeout(r, 15));
   await sig.stopListening();
 
-  // First connect must settle to false cleanly and client #1 must be ended
   assert.equal(await p1, false);
   assert.equal(clients[0].ended, true);
 
-  // Subsequent connect must open client #2 immediately (no wedged connectPromise)
   const ok2 = await sig.startListening();
   assert.equal(ok2, true);
   assert.equal(connectCalls, 2);
@@ -261,15 +465,17 @@ test("stopListening during in-flight MQTT connect cancels cleanly without deadlo
   await sig.stopListening();
 });
 
-test("QoS-1 publish timeout tears down zombie socket, force-reconnects, and retries once", async () => {
+test("QoS-1 publish timeout tears down zombie socket, force-reconnects, and retries once on opaque topic", async () => {
+  const pa = await generateIdentityKeyPair();
   const pb = await generateIdentityKeyPair();
+  const cam = { deviceId: "pa-target", publicKeyBase64: pa.publicKeySpkiBase64 };
   const storage = {
     getOrCreateIdentity: async () => ({
       deviceId: "pb-pub",
       ecdsaPrivateKey: pb.ecdsaPrivateKey,
       ecdhPrivateKey: pb.ecdhPrivateKey
     }),
-    getCamera: async () => null
+    listCameras: async () => [cam]
   };
 
   let connectCalls = 0;
@@ -285,10 +491,7 @@ test("QoS-1 publish timeout tears down zombie socket, force-reconnects, and retr
     c.subscribe = (_t, _o, cb) => cb(null);
     c.publish = (topic, _payload, _opts, cb) => {
       publishCalls.push({ gen, topic });
-      if (gen === 1) {
-        // Simulate zombie half-open socket: never invokes PUBACK callback
-        return;
-      }
+      if (gen === 1) return; // zombie socket
       cb(null);
     };
     setTimeout(() => {
@@ -305,17 +508,16 @@ test("QoS-1 publish timeout tears down zombie socket, force-reconnects, and retr
     connectTimeoutMs: 500
   });
   assert.equal(await sig.startListening(), true);
-  const sent = await sig.sendSignalingMessage(
-    "pa-target",
-    { type: "OFFER", sdp: "v=0" },
-    new Uint8Array(32).fill(7),
+  const sent = await sig.sendPairedMessage(
+    cam,
+    { type: "OFFER", sdp: "v=0", sid: "0123456789abcdef" },
     { isOffer: true }
   );
   assert.equal(sent, true);
   assert.equal(connectCalls, 2);
   assert.equal(publishCalls.length, 2);
-  assert.equal(publishCalls[0].gen, 1);
-  assert.equal(publishCalls[1].gen, 2);
+  assert.match(publishCalls[0].topic, /^[0-9a-f]{2}\/[0-9a-f]{30}$/);
+  assert.equal(publishCalls[0].topic, publishCalls[1].topic);
   await sig.stopListening();
 });
 
@@ -328,7 +530,7 @@ test("handlePageVisible refreshes stale socket after long hidden duration and re
       ecdsaPrivateKey: pb.ecdsaPrivateKey,
       ecdhPrivateKey: pb.ecdhPrivateKey
     }),
-    getCamera: async () => null
+    listCameras: async () => []
   };
 
   let connectCalls = 0;
@@ -356,14 +558,12 @@ test("handlePageVisible refreshes stale socket after long hidden duration and re
   assert.equal(await sig.startListening(), true);
   assert.equal(connectCalls, 1);
 
-  // Hidden for 15s -> returning visible forces fresh socket even though client still thinks it's connected
   sig.handlePageHidden();
   now += 15_000;
   sig.handlePageVisible();
   await new Promise((r) => setTimeout(r, 25));
   assert.equal(connectCalls, 2);
 
-  // pagehide calls stopListening(); returning with resumeIfWanted: true restores MQTT
   await sig.stopListening();
   assert.equal(sig.isConnected(), false);
   sig.handlePageVisible({ resumeIfWanted: true });
@@ -373,20 +573,30 @@ test("handlePageVisible refreshes stale socket after long hidden duration and re
   await sig.stopListening();
 });
 
-test("createSignalingClient passes timerVariant='native' to avoid mqtt.js worker-timers sleep drift", async () => {
-  const pb = await generateIdentityKeyPair();
+test("startListening(null) preserves active failover broker connection and EnvelopeProcessor rejects float ts", async () => {
+  const ctx = await setupPair();
+  const keyPaToPb = await deriveEcdhEncKey(ctx.pa.ecdhPrivateKey, ctx.pb.publicKeySpkiBase64, ctx.paId, ctx.pbId);
+  const floatTsEnv = await createE2eeEnvelope({
+    senderId: ctx.paId,
+    recipientId: ctx.pbId,
+    plaintextJson: JSON.stringify({ type: "ANSWER", sdp: "ok", sid: "0123456789abcdef" }),
+    encKey: keyPaToPb,
+    ecdsaPrivateKey: ctx.pa.ecdsaPrivateKey,
+    timestamp: ctx.getNow() + 0.5
+  });
+  assert.equal(await ctx.processor.processIncomingE2ee(floatTsEnv, ctx.peerCamera), null);
+
   const storage = {
     getOrCreateIdentity: async () => ({
-      deviceId: "pb-timer",
-      ecdsaPrivateKey: pb.ecdsaPrivateKey,
-      ecdhPrivateKey: pb.ecdhPrivateKey
+      deviceId: ctx.pbId,
+      ecdsaPrivateKey: ctx.pb.ecdsaPrivateKey,
+      ecdhPrivateKey: ctx.pb.ecdhPrivateKey
     }),
-    getCamera: async () => null
+    listCameras: async () => []
   };
-
-  let receivedOpts = null;
-  const mqttConnectFn = (_url, opts) => {
-    receivedOpts = opts;
+  let connectCalls = 0;
+  const mqttConnectFn = (url) => {
+    connectCalls += 1;
     const c = new EventEmitter();
     c.connected = false;
     c.end = () => {
@@ -394,15 +604,23 @@ test("createSignalingClient passes timerVariant='native' to avoid mqtt.js worker
     };
     c.subscribe = (_t, _o, cb) => cb(null);
     setTimeout(() => {
-      c.connected = true;
-      c.emit("connect");
+      if (url.includes("hivemq")) {
+        c.emit("error", new Error("primary down"));
+      } else {
+        c.connected = true;
+        c.emit("connect");
+      }
     }, 5);
     return c;
   };
 
-  const sig = createSignalingClient({ storage, mqttConnectFn });
+  const sig = createSignalingClient({ storage, mqttConnectFn, connectTimeoutMs: 500 });
   assert.equal(await sig.startListening(), true);
-  assert.equal(receivedOpts?.timerVariant, "native");
-  assert.equal(receivedOpts?.protocolVersion, 4);
+  assert.equal(sig.getActiveBrokerHost(), "broker.emqx.io");
+  const callsAfterFailover = connectCalls;
+  // Calling startListening(null) while already connected on failover broker must reuse it
+  assert.equal(await sig.startListening(null), true);
+  assert.equal(connectCalls, callsAfterFailover);
+  assert.equal(sig.getActiveBrokerHost(), "broker.emqx.io");
   await sig.stopListening();
 });

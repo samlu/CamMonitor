@@ -17,13 +17,14 @@ class QrUtilsTest {
     @Test
     fun testEncodeQrMatrixRoundTripsUniversalPairingUrl() {
         val payload = PairingPayload(
-            ver = 1,
+            ver = 2,
             deviceId = UUID.randomUUID().toString(),
             name = "客廳攝影機 Living Room",
-            secret = "K7gNU3sdo+OL0wNhqoVWhr3g6s1xYv72ol/pe/Unols="
+            secret = "K7gNU3sdo+OL0wNhqoVWhr3g6s1xYv72ol/pe/Unols=",
+            pkHash = "AbCdEfGhIjKlMnOpQrStUv"
         )
         val url = payload.toPairingUrl()
-        assertTrue("Expected compact URL around ~240 chars, was ${url.length}", url.length in 180..320)
+        assertTrue("Expected compact URL around ~280 chars, was ${url.length}", url.length in 200..380)
 
         val size = 512
         val matrix = QrUtils.encodeQrMatrix(url, size)

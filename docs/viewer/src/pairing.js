@@ -1,4 +1,11 @@
-import { base64UrlDecode, deriveOtpKey, utf8Decode } from "./crypto.js";
+import {
+  base64UrlDecode,
+  DEVICE_ID_REGEX,
+  OTP_MIN_LENGTH,
+  PK_HASH_REGEX,
+  PROTOCOL_VERSION,
+  utf8Decode
+} from "./crypto.js";
 import { logger } from "./logger.js";
 import { MAX_PAIRED_CAMERAS } from "./storage.js";
 import { sanitizeDeviceName } from "./ui.js";
@@ -7,10 +14,10 @@ export const PAIR_ATTEMPT_INTERVAL_MS = 1200;
 export const PAIR_MAX_ATTEMPTS = 15;
 export const PAIR_TIMEOUT_MS = 20_000;
 
-export function parsePairingInput(raw) {
-  if (!raw || typeof raw !== "string") return null;
+export function parsePairingInputDetailed(raw) {
+  if (!raw || typeof raw !== "string") return { ok: false, reason: "INVALID" };
   const trimmed = raw.trim();
-  if (!trimmed) return null;
+  if (!trimmed) return { ok: false, reason: "INVALID" };
 
   let jsonStr = null;
   if (trimmed.startsWith("{")) {
@@ -23,32 +30,49 @@ export function parsePairingInput(raw) {
     } else if (trimmed.startsWith("pair=")) {
       tokenStart = trimmed.slice("pair=".length);
     } else {
-      return null;
+      return { ok: false, reason: "INVALID" };
     }
     const match = tokenStart.match(/^[^\s&#]+/);
-    if (!match || !match[0]) return null;
+    if (!match || !match[0]) return { ok: false, reason: "INVALID" };
     const token = match[0].replace(/%3D/gi, "=");
     try {
       jsonStr = utf8Decode(base64UrlDecode(token));
     } catch (_) {
-      return null;
+      return { ok: false, reason: "INVALID" };
     }
   }
 
   try {
     const obj = JSON.parse(jsonStr);
-    if (!obj || typeof obj !== "object") return null;
+    if (!obj || typeof obj !== "object") return { ok: false, reason: "INVALID" };
     const deviceId = typeof obj.deviceId === "string" ? obj.deviceId.trim() : "";
     const name = typeof obj.name === "string" ? obj.name.trim() : "";
     const secret = typeof obj.secret === "string" ? obj.secret.trim() : "";
-    if (!deviceId || !name || !secret) return null;
+    if (!deviceId || !name || !secret) return { ok: false, reason: "INVALID" };
+
     const ver = typeof obj.ver === "number" && Number.isFinite(obj.ver) ? obj.ver : 1;
+    if (ver !== PROTOCOL_VERSION) {
+      return { ok: false, reason: "VERSION_MISMATCH", foundVersion: ver };
+    }
+
+    const pkHash = typeof obj.pkHash === "string" ? obj.pkHash.trim() : "";
+    if (!DEVICE_ID_REGEX.test(deviceId) || secret.length < OTP_MIN_LENGTH || !PK_HASH_REGEX.test(pkHash)) {
+      return { ok: false, reason: "INVALID" };
+    }
     const broker =
       typeof obj.broker === "string" && obj.broker.trim().length > 0 ? obj.broker.trim() : null;
-    return { ver, deviceId, name, secret, broker };
+    return {
+      ok: true,
+      payload: { ver, deviceId, name, secret, pkHash, broker }
+    };
   } catch (_) {
-    return null;
+    return { ok: false, reason: "INVALID" };
   }
+}
+
+export function parsePairingInput(raw) {
+  const res = parsePairingInputDetailed(raw);
+  return res.ok ? res.payload : null;
 }
 
 export function scrubPairHashFromUrl(
@@ -88,14 +112,15 @@ export async function runPairingHandshake({
   }
 
   const identity = await storage.getOrCreateIdentity();
-  const otpKey = await deriveOtpKey(payload.secret);
 
-  signaling.setActivePairingOtp(payload.secret, payload.deviceId);
+  signaling.setActivePairingContext(payload.secret, payload.deviceId, payload.pkHash);
   onStatus("CONNECTING_BROKER", payload);
 
   const connected = await signaling.startListening(payload.broker || null);
   if (!connected) {
     onStatus("BROKER_RETRYING", payload);
+  } else if (typeof signaling.refreshSubscriptions === "function") {
+    await signaling.refreshSubscriptions();
   }
 
   onStatus("AUTHENTICATING", payload);
@@ -126,7 +151,7 @@ export async function runPairingHandshake({
       unsubMsg();
       unsubMsg = null;
     }
-    signaling.clearPairingOtp();
+    signaling.clearPairingContext();
   };
 
   return await new Promise((resolve) => {
@@ -154,10 +179,16 @@ export async function runPairingHandshake({
         return;
       }
 
+      const activeHost =
+        typeof signaling.getActiveBrokerHost === "function"
+          ? signaling.getActiveBrokerHost()
+          : payload.broker || null;
+
       const camRecord = {
         deviceId: message.paDeviceId,
         name: sanitizeDeviceName(message.paName || payload.name, "Camera"),
         publicKeyBase64: message.paPublicKeyBase64,
+        broker: activeHost,
         pairedTimestamp: currentExisting?.pairedTimestamp ?? Date.now(),
         lastConnectedAt: currentExisting?.lastConnectedAt ?? null,
         connectDurationsMs: currentExisting?.connectDurationsMs ?? [],
@@ -171,7 +202,10 @@ export async function runPairingHandshake({
         return;
       }
       await storage.requestPersistentStorage();
-      logger.i("Pairing", `Paired with camera ${camRecord.name} (${camRecord.deviceId})`);
+      if (typeof signaling.refreshSubscriptions === "function") {
+        await signaling.refreshSubscriptions().catch(() => {});
+      }
+      logger.i("Pairing", `Paired v2 camera ${camRecord.name} (${camRecord.deviceId})`);
       finish({ ok: true, camera: camRecord });
     });
 
@@ -189,8 +223,8 @@ export async function runPairingHandshake({
     const sendAttempt = async () => {
       if (cancelled || attempts >= maxAttempts) return;
       attempts += 1;
-      logger.i("Pairing", `Sending PAIR_REQUEST to ${payload.deviceId} (attempt #${attempts})`);
-      await signaling.sendSignalingMessage(payload.deviceId, pairRequestMsg, otpKey);
+      logger.i("Pairing", `Sending v2 PAIR_REQUEST to ${payload.deviceId} (attempt #${attempts})`);
+      await signaling.sendPairRequest(payload.deviceId, payload.secret, pairRequestMsg);
       if (!cancelled && attempts < maxAttempts) {
         retryTimer = setTimeout(sendAttempt, attemptIntervalMs);
       }
@@ -202,7 +236,7 @@ export async function runPairingHandshake({
   });
 }
 
-export function createQrWebcamScanner({ videoEl, onDetected, onError }) {
+export function createQrWebcamScanner({ videoEl, onDetected, onVersionMismatch = () => {}, onError }) {
   let stream = null;
   let rafId = null;
   let stopped = false;
@@ -265,10 +299,15 @@ export function createQrWebcamScanner({ videoEl, onDetected, onError }) {
             inversionAttempts: "dontInvert"
           });
           if (code && code.data) {
-            const parsed = parsePairingInput(code.data);
-            if (parsed) {
+            const parsed = parsePairingInputDetailed(code.data);
+            if (parsed.ok) {
               stop();
-              onDetected(parsed, code.data);
+              onDetected(parsed.payload, code.data);
+              return;
+            }
+            if (parsed.reason === "VERSION_MISMATCH") {
+              stop();
+              onVersionMismatch(parsed.foundVersion);
               return;
             }
           }
