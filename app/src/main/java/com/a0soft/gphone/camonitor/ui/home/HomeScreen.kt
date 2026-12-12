@@ -69,13 +69,35 @@ fun HomeRoute(
         onPauseOrDispose { }
     }
 
-    // Automatically start the verified APK download as soon as a newer release is detected.
-    // Android still shows its own final installation confirmation; apps cannot silently install APKs.
+    val startUpdateDownload: (String, String?) -> Unit = { url, digest ->
+        if (url.contains("/releases/download/") && url.endsWith(".apk", ignoreCase = true)) {
+            updateScope.launch {
+                try {
+                    UpdateInstaller.downloadAndInstall(context, url, digest)
+                } catch (e: Exception) {
+                    AppLogger.w("HomeRoute", "APK update failed: ${e.message}")
+                    Toast.makeText(context, e.message ?: "Güncelleme başlatılamadı", Toast.LENGTH_LONG).show()
+                }
+            }
+        } else {
+            try {
+                val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            } catch (e: Exception) {
+                AppLogger.w("HomeRoute", "Failed to open release URL: ${e.message}")
+            }
+        }
+    }
+
+    // Automatically download a verified APK as soon as a newer release is detected.
+    // Android still requires the user's final confirmation before installation.
     LaunchedEffect(uiState.availableRelease?.versionName) {
         val release = uiState.availableRelease
         val apkUrl = release?.apkDownloadUrl
         if (release != null && !apkUrl.isNullOrBlank()) {
-            onOpenReleaseUrl(apkUrl, release.apkDigest)
+            startUpdateDownload(apkUrl, release.apkDigest)
         }
     }
 
@@ -87,27 +109,7 @@ fun HomeRoute(
         onMarkStealthIntroSeen = viewModel::markStealthIntroSeen,
         onSkipVersion = viewModel::skipVersion,
         onDismissUpdate = viewModel::dismissUpdateBanner,
-        onOpenReleaseUrl = { url, digest ->
-            if (url.contains("/releases/download/") && url.endsWith(".apk", ignoreCase = true)) {
-                updateScope.launch {
-                    try {
-                        UpdateInstaller.downloadAndInstall(context, url, digest)
-                    } catch (e: Exception) {
-                        AppLogger.w("HomeRoute", "APK update failed: ${e.message}")
-                        Toast.makeText(context, e.message ?: "Güncelleme başlatılamadı", Toast.LENGTH_LONG).show()
-                    }
-                }
-            } else {
-                try {
-                    val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(intent)
-                } catch (e: Exception) {
-                    AppLogger.w("HomeRoute", "Failed to open release URL: ${e.message}")
-                }
-            }
-        },
+        onOpenReleaseUrl = startUpdateDownload,
         onChangeLanguage = { tag ->
             LocaleHelper.setLanguage(context, tag)
         },
