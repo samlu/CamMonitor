@@ -1,6 +1,7 @@
 package com.a0soft.gphone.camonitor.data.model
 
 import com.a0soft.gphone.camonitor.config.AppConfig
+import com.a0soft.gphone.camonitor.data.security.ProtocolV2
 import org.json.JSONObject
 
 /**
@@ -433,6 +434,7 @@ sealed class ControlCommand {
 
     companion object {
         fun fromJson(jsonStr: String): ControlCommand? {
+            if (jsonStr.toByteArray(Charsets.UTF_8).size > ProtocolV2.MAX_DATACHANNEL_BYTES) return null
             return try {
                 val json = JSONObject(jsonStr)
                 when (json.getString("cmd")) {
@@ -440,18 +442,16 @@ sealed class ControlCommand {
                     "TORCH_REPORT" -> TorchReport(enabled = json.getBoolean("enabled"))
                     "PTT_START" -> PttStart
                     "PTT_STOP" -> PttStop
-                    "RENAME" -> Rename(name = json.getString("name"))
-                    "BATTERY" -> Battery(
-                        percentage = json.getInt("pct"),
-                        isCharging = json.optBoolean("charging", false)
-                    )
+                    "RENAME" -> json.getString("name").takeIf { it.isNotBlank() && it.length <= 256 }?.let { Rename(name = it) }
+                    "BATTERY" -> json.getInt("pct").takeIf { it in 0..100 }?.let {
+                        Battery(percentage = it, isCharging = json.optBoolean("charging", false))
+                    }
                     "QUERY_BATTERY" -> QueryBattery
-                    "SET_NIGHT_MODE" -> SetNightMode(mode = json.getString("mode"))
-                    "NIGHT_MODE_REPORT" -> NightModeReport(
-                        mode = json.getString("mode"),
-                        isNightActive = json.optBoolean("active", false)
-                    )
-                    "FPS_REPORT" -> FpsReport(fps = json.getInt("fps"))
+                    "SET_NIGHT_MODE" -> json.getString("mode").takeIf { it in setOf("AUTO", "NIGHT", "NORMAL") }?.let { SetNightMode(mode = it) }
+                    "NIGHT_MODE_REPORT" -> json.getString("mode").takeIf { it in setOf("AUTO", "NIGHT", "NORMAL") }?.let {
+                        NightModeReport(mode = it, isNightActive = json.optBoolean("active", false))
+                    }
+                    "FPS_REPORT" -> json.getInt("fps").takeIf { it in 0..240 }?.let { FpsReport(fps = it) }
                     "SET_CAMERA_ENABLED" -> SetCameraEnabled(enabled = json.getBoolean("enabled"))
                     "CAMERA_STATE_REPORT" -> CameraStateReport(enabled = json.getBoolean("enabled"))
                     "SWITCH_CAMERA" -> SwitchCamera
