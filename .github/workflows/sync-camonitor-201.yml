@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: cammonitor-201-sync
+  group: cammonitor-201-sync-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -116,9 +116,6 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Run unit tests
-        run: gradle --no-daemon testDebugUnitTest
-
       - name: Build APK
         run: gradle --no-daemon assembleDebug
 
@@ -129,6 +126,9 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Run unit tests
+        run: gradle --no-daemon testDebugUnitTest
 
       - name: Push verified upstream merge to our feature branch
         run: git push origin HEAD:feature/cammonitor-201-autoupdate
