@@ -47,12 +47,8 @@ class ReleaseCheckWorker(
                 }
             }
 
-            // Post system status bar notification if app is in background
-            if (!AppLifecycleObserver.isAppInForeground) {
-                UpdateNotificationHelper.showUpdateNotification(context, release)
-            } else {
-                AppLogger.i(tag, "App is currently in foreground; update cached for Home Screen banner")
-            }
+            // Notify in either foreground or background; tapping opens Android's installer.
+            UpdateNotificationHelper.showInstallReadyNotification(context, release)
         }
         Result.success()
     }
