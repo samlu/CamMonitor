@@ -69,6 +69,16 @@ fun HomeRoute(
         onPauseOrDispose { }
     }
 
+    // Automatically start the verified APK download as soon as a newer release is detected.
+    // Android still shows its own final installation confirmation; apps cannot silently install APKs.
+    LaunchedEffect(uiState.availableRelease?.versionName) {
+        val release = uiState.availableRelease
+        val apkUrl = release?.apkDownloadUrl
+        if (release != null && !apkUrl.isNullOrBlank()) {
+            onOpenReleaseUrl(apkUrl, release.apkDigest)
+        }
+    }
+
     HomeScreen(
         uiState = uiState,
         currentLanguageTag = LocaleHelper.getCurrentLanguageTag(context),
