@@ -1,11 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp"
-    android:viewportWidth="108" android:viewportHeight="108">
-    <path android:pathData="M22,42 C22,35 28,29 35,29 H57 C64,29 70,35 70,42 V66 C70,73 64,79 57,79 H35 C28,79 22,73 22,66 Z" android:fillColor="#56D6C2"/>
-    <path android:pathData="M70,44 L87,34 C90,32 93,34 93,38 V70 C93,74 90,76 87,74 L70,64 Z" android:fillColor="#56D6C2"/>
-    <path android:pathData="M46,39 A15,15 0 1,0 46,69 A15,15 0 1,0 46,39" android:fillColor="#18243A"/>
-    <path android:pathData="M46,44 A10,10 0 1,0 46,64 A10,10 0 1,0 46,44" android:fillColor="#8DEBDD"/>
-    <path android:pathData="M46,48 A6,6 0 1,0 46,60 A6,6 0 1,0 46,48" android:fillColor="#253F63"/>
-    <path android:pathData="M34,23 H48" android:strokeColor="#8DEBDD" android:strokeWidth="4" android:strokeLineCap="round"/>
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Dark, premium camera identity -->
+    <path android:pathData="M0,0h108v108h-108z" android:fillColor="#101A30"/>
+
+    <!-- Neon X mark -->
+    <path
+        android:pathData="M24,27 L39,27 L84,81 L69,81 Z"
+        android:fillColor="#16BFFF"
+        android:strokeColor="#9AEAFF"
+        android:strokeWidth="1.4"/>
+    <path
+        android:pathData="M84,27 L69,27 L24,81 L39,81 Z"
+        android:fillColor="#087DEB"
+        android:strokeColor="#9AEAFF"
+        android:strokeWidth="1.4"/>
+
+    <!-- Camera lens at the crossing -->
+    <path android:pathData="M54,35 A19,19 0 1,0 54,73 A19,19 0 1,0 54,35"
+        android:fillColor="#071326"
+        android:strokeColor="#8DEBFF"
+        android:strokeWidth="3"/>
+    <path android:pathData="M54,41 A13,13 0 1,0 54,67 A13,13 0 1,0 54,41"
+        android:fillColor="#123B67"
+        android:strokeColor="#1CAEFF"
+        android:strokeWidth="2"/>
+    <path android:pathData="M54,46 A8,8 0 1,0 54,62 A8,8 0 1,0 54,46"
+        android:fillColor="#35C9FF"/>
+    <path android:pathData="M50,49 A3,3 0 0,1 55,47"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"/>
 </vector>
