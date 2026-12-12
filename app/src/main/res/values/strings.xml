@@ -1,13 +1,13 @@
 <resources>
-    <string name="app_name">CamMonitor Next</string>
+    <string name="app_name">Matrix</string>
     <string name="start_camera_mode">Start Camera Mode</string>
     <string name="start_viewer_mode">Start Viewer Mode</string>
     <string name="exit_camera_mode">Exit Camera Mode</string>
     <string name="exit_viewer_mode">Exit Viewer Mode</string>
     <string name="rotate_90">Rotate</string>
-    <string name="notification_channel_name">CamMonitor Service</string>
+    <string name="notification_channel_name">Matrix Service</string>
     <string name="notification_channel_description">Foreground service notification for active camera streaming</string>
-    <string name="notification_title">CamMonitor Active</string>
+    <string name="notification_title">Matrix Active</string>
     <string name="notification_text">Camera stream is active in the background</string>
     <string name="notification_waiting_for_viewers">Waiting for viewers to connect</string>
     <string name="notification_camera_off">Camera off · microphone ready</string>
@@ -75,7 +75,7 @@
     <string name="home_tile_last_connected_days">Connected %1$d d ago</string>
     <string name="home_tile_last_connected_date">Connected: %1$s</string>
     <string name="home_pair_camera_card">Pair a New Camera</string>
-    <string name="home_pair_camera_card_desc">Tap to scan QR code from another CamMonitor device</string>
+    <string name="home_pair_camera_card_desc">Tap to scan QR code from another Matrix device</string>
     <string name="home_confirm_unpair_title">Unpair Camera</string>
     <string name="home_confirm_unpair_message">Are you sure you want to unpair \"%1$s\"? You will need to scan its QR code again to reconnect.</string>
     <string name="home_confirm_unpair_action">Unpair</string>
@@ -147,19 +147,19 @@
     <string name="cd_pairing_qr_code">Pairing QR Code</string>
     <string name="camera_pairing_otp_expires">OTP expires in %1$02d:%2$02d</string>
     <string name="camera_pairing_slot_available">Slot %1$d of %2$d Available</string>
-    <string name="camera_pairing_instructions">Scan with CamMonitor on Android, or scan with your iPhone Camera to open the Web Viewer.</string>
+    <string name="camera_pairing_instructions">Scan with Matrix on Android, or scan with your iPhone Camera to open the Web Viewer.</string>
     <string name="camera_pairing_share_link">Share Link</string>
     <string name="camera_pairing_copy_link">Copy Link</string>
     <string name="camera_pairing_link_copied">Copied</string>
     <string name="camera_pairing_link_security_note">Single-use link expires in 5 minutes</string>
-    <string name="camera_pairing_share_subject">Pair with %1$s on CamMonitor</string>
+    <string name="camera_pairing_share_subject">Pair with %1$s on Matrix</string>
     <string name="camera_pairing_share_chooser_title">Share Pairing Link</string>
 
     <!-- Viewer Pairing Screen -->
     <string name="viewer_pairing_title">Scan Camera QR Code</string>
     <string name="viewer_pairing_align_qr">Align QR code within the frame to pair</string>
-    <string name="viewer_pairing_invalid_qr">Invalid CamMonitor QR code format</string>
-    <string name="viewer_pairing_version_mismatch">Incompatible version. Please update both devices to CamMonitor 2.0+.</string>
+    <string name="viewer_pairing_invalid_qr">Invalid Matrix QR code format</string>
+    <string name="viewer_pairing_version_mismatch">Incompatible version. Please update both devices to Matrix 2.0+.</string>
     <string name="viewer_pairing_pubkey_mismatch">Security alert: This camera ID is already paired with a different key. Unpair it first.</string>
     <string name="viewer_pairing_connecting_broker">Valid QR detected. Connecting to signaling broker...</string>
     <string name="viewer_pairing_broker_failed">Broker connection failed. Retrying...</string>
@@ -181,7 +181,7 @@
     <string name="manage_devices_pair_viewer_desc">Show QR code for viewer to scan (max 8)</string>
 
     <!-- Log Viewer Screen -->
-    <string name="log_share_title">Share CamMonitor Logs</string>
+    <string name="log_share_title">Share Matrix Logs</string>
     <string name="log_share_description">Share Logs</string>
     <string name="log_level_verbose">Verbose logging is on (includes debug)</string>
     <string name="log_level_normal">Standard logging (tap for verbose)</string>
@@ -222,7 +222,7 @@
     <string name="about_web_viewer_open">Open</string>
     <string name="about_web_viewer_share">Share Web Viewer URL</string>
     <string name="about_contributors_title">Contributors</string>
-    <string name="about_contributors_subtitle">Thanks to everyone who helps make CamMonitor better.</string>
+    <string name="about_contributors_subtitle">Thanks to everyone who helps make Matrix better.</string>
     <string name="about_contributor_samlu_role">Creator &amp; Core Maintainer</string>
     <string name="about_contributor_owwhale_role">Logging Pipeline, Camera Engine &amp; i18n</string>
     <string name="about_contributor_eltociear_role">Japanese Localization</string>
@@ -238,14 +238,14 @@
 
     <!-- App Update Detection -->
     <string name="notification_channel_updates">App Updates</string>
-    <string name="notification_channel_updates_desc">Notifications for new CamMonitor app versions</string>
+    <string name="notification_channel_updates_desc">Notifications for new Matrix app versions</string>
     <string name="update_banner_title">New Version Available: %1$s</string>
     <string name="update_banner_subtitle">Current version: %1$s</string>
-    <string name="update_notification_text">A new version of CamMonitor is available. Tap to view and update.</string>
+    <string name="update_notification_text">A new version of Matrix is available. Tap to view and update.</string>
     <string name="update_action_view">View &amp; Update</string>
     <string name="update_action_skip">Skip This Version</string>
     <string name="update_action_remind_later">Remind Later</string>
     <string name="update_check_manual">Check for Updates</string>
-    <string name="update_status_latest">CamMonitor is up to date (%1$s)</string>
+    <string name="update_status_latest">Matrix is up to date (%1$s)</string>
     <string name="update_status_failed">Failed to check for updates</string>
 </resources>
