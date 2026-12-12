@@ -23,7 +23,7 @@ import java.security.MessageDigest
 object UpdateInstaller {
     private const val MAX_APK_BYTES = 160L * 1024L * 1024L
 
-    suspend fun downloadAndInstall(context: Context, downloadUrl: String, expectedDigest: String?) =
+    suspend fun downloadAndInstall(context: Context, downloadUrl: String, expectedDigest: String?, installAfterDownload: Boolean = true) =
         withContext(Dispatchers.IO) {
             val uri = URI(downloadUrl).normalize()
             val expectedPath = "/${AppConfig.GITHUB_OWNER}/${AppConfig.GITHUB_REPO}/releases/download/"
@@ -88,6 +88,8 @@ object UpdateInstaller {
             require(archiveInfo.longVersionCode > installedInfo.longVersionCode) {
                 "İndirilen sürüm kurulu sürümden yeni değil."
             }
+
+            if (!installAfterDownload) return@withContext apkFile
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                 !context.packageManager.canRequestPackageInstalls()
