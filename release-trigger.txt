@@ -1,1 +1,3 @@
 Automated release trigger. Version is calculated by GitHub Actions.
+
+Automatic background APK download and install-ready notification enabled.
