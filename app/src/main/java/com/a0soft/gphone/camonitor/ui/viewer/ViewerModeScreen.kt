@@ -364,7 +364,8 @@ fun ViewerModeScreen(
             connectionState = ViewerConnectionState.InitFailed
             return@LaunchedEffect
         }
-        activePeerGeneration = webRtcManager.getPeerConnectionGeneration(targetCamera.deviceId)
+        val attemptGen = webRtcManager.getPeerConnectionGeneration(targetCamera.deviceId)
+        activePeerGeneration = attemptGen
 
         // Explicit Unified Plan transceivers: Video (mid=0, RECV_ONLY), Audio (mid=1, SEND_RECV)
         pc.addTransceiver(
@@ -538,13 +539,27 @@ fun ViewerModeScreen(
                         val answerDesc = SessionDescription(SessionDescription.Type.ANSWER, msg.sdp)
                         pc.setRemoteDescription(object : SdpObserver {
                             override fun onSetSuccess() {
+                                if (isUserExited ||
+                                    webRtcManager.getPeerConnectionGeneration(targetCamera.deviceId) != attemptGen
+                                ) {
+                                    AppLogger.d(
+                                        "ViewerMode",
+                                        "Ignoring stale setRemoteDescription.onSetSuccess for ${targetCamera.deviceId} (gen=$attemptGen)"
+                                    )
+                                    return
+                                }
                                 isRemoteDescriptionSet.set(true)
                                 try {
                                     val setElapsed = System.currentTimeMillis() - startTime
                                     AppLogger.i("ViewerMode", "Remote Answer applied successfully (+${setElapsed}ms). Draining buffered candidates...")
-                                    webRtcManager.drainRemoteIceCandidates(targetCamera.deviceId)
-                                    if (connectionState !is ViewerConnectionState.Live) {
-                                        connectionState = ViewerConnectionState.StartingStream
+                                    webRtcManager.drainRemoteIceCandidates(targetCamera.deviceId, expectedGeneration = attemptGen)
+                                    effectScope.launch {
+                                        if (!isUserExited &&
+                                            activePeerGeneration == attemptGen &&
+                                            connectionState !is ViewerConnectionState.Live
+                                        ) {
+                                            connectionState = ViewerConnectionState.StartingStream
+                                        }
                                     }
 
                                     val candidatesSnapshot = ArrayList(localIceCandidates)
@@ -600,10 +615,8 @@ fun ViewerModeScreen(
                     cameraName = sanitized
                     // Update local storage
                     val existing = securityRepo.getPairedDevice(peerId, PairedDevice.ROLE_CAMERA) ?: targetCamera
-                    if (existing != null) {
-                        securityRepo.addPairedDevice(existing.copy(name = sanitized, role = PairedDevice.ROLE_CAMERA))
-                        AppLogger.i("ViewerMode", "Updated paired camera name from DataChannel to: $sanitized")
-                    }
+                    securityRepo.addPairedDevice(existing.copy(name = sanitized, role = PairedDevice.ROLE_CAMERA))
+                    AppLogger.i("ViewerMode", "Updated paired camera name from DataChannel to: $sanitized")
                 }
                 is ControlCommand.Battery -> {
                     paBatteryInfo = BatteryInfo(cmd.percentage, cmd.isCharging)
@@ -669,23 +682,22 @@ fun ViewerModeScreen(
                     if (hasRenderedFirstFrame) {
                         completeConnectionToLive()
                     } else {
+                        val connectedGen = event.generation
                         coroutineScope.launch {
                             delay(ViewerConnectionProgress.FIRST_FRAME_FALLBACK_TIMEOUT_MS.milliseconds)
                             if (!isUserExited &&
-                                targetCamera != null &&
-                                webRtcManager.getPeerConnectionState(targetCamera.deviceId) == PeerConnection.PeerConnectionState.CONNECTED
+                                connectedGen == activePeerGeneration &&
+                                webRtcManager.getPeerConnectionState(expectedPeerId) == PeerConnection.PeerConnectionState.CONNECTED
                             ) {
                                 completeConnectionToLive()
                             }
                         }
                     }
-                    targetCamera?.let { cam ->
-                        coroutineScope.launch {
-                            delay(500.milliseconds)
-                            webRtcManager.sendDataChannelCommand(cam.deviceId, ControlCommand.QueryBattery)
-                            delay(1500.milliseconds)
-                            webRtcManager.sendDataChannelCommand(cam.deviceId, ControlCommand.QueryBattery)
-                        }
+                    coroutineScope.launch {
+                        delay(500.milliseconds)
+                        webRtcManager.sendDataChannelCommand(expectedPeerId, ControlCommand.QueryBattery)
+                        delay(1500.milliseconds)
+                        webRtcManager.sendDataChannelCommand(expectedPeerId, ControlCommand.QueryBattery)
                     }
                 }
                 PeerConnection.PeerConnectionState.CONNECTING -> {

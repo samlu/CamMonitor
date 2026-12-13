@@ -159,6 +159,8 @@ class WebRtcManager(private val context: Context) {
 
     // Receiver state (PB & PA)
     private var remoteVideoTrack: VideoTrack? = null
+    @Volatile
+    private var remoteVideoPeerId: String? = null
     private var remoteAudioTrack: AudioTrack? = null
     private val remoteAudioTracks = java.util.concurrent.ConcurrentHashMap<String, AudioTrack>()
     private val activePttPeers = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -543,6 +545,7 @@ class WebRtcManager(private val context: Context) {
                     track.setEnabled(true)
                     remoteVideoTrack?.removeSink(remoteVideoSink)
                     remoteVideoTrack = track
+                    remoteVideoPeerId = peerId
                     track.removeSink(remoteVideoSink)
                     track.addSink(remoteVideoSink)
                     AppLogger.i(tag, "Attached remote VideoTrack to remoteVideoSink (renderer attached=${remoteRenderer != null})")
@@ -884,7 +887,14 @@ class WebRtcManager(private val context: Context) {
         }
     }
 
-    fun drainRemoteIceCandidates(peerId: String) {
+    fun drainRemoteIceCandidates(peerId: String, expectedGeneration: Long? = null) {
+        if (expectedGeneration != null && peerConnectionGenerations[peerId] != expectedGeneration) {
+            AppLogger.d(
+                tag,
+                "Ignoring stale drainRemoteIceCandidates for $peerId (expectedGen=$expectedGeneration, current=${peerConnectionGenerations[peerId]})"
+            )
+            return
+        }
         remoteDescriptionSetPeers.add(peerId)
         val pc = peerConnections[peerId] ?: run {
             AppLogger.w(tag, "Cannot drain ICE candidates: PeerConnection not found for $peerId")
@@ -946,9 +956,11 @@ class WebRtcManager(private val context: Context) {
             }
         }
         peerConnections.remove(peerId)?.dispose()
-        if (localVideoTrack == null || peerConnections.isEmpty()) {
+        if (localVideoTrack == null || peerConnections.isEmpty() || remoteVideoPeerId == peerId) {
             remoteVideoTrack?.removeSink(remoteVideoSink)
             remoteVideoTrack = null
+            remoteVideoPeerId = null
+            _remoteStreamFps.value = AppConfig.VIDEO_TARGET_FPS
         }
         remoteAudioTracks.remove(peerId)
         remoteAudioTrack = remoteAudioTracks.values.firstOrNull()
@@ -988,6 +1000,7 @@ class WebRtcManager(private val context: Context) {
         localRenderer?.let { r -> localVideoTrack?.removeSink(r) }
         remoteVideoTrack?.removeSink(remoteVideoSink)
         remoteVideoTrack = null
+        remoteVideoPeerId = null
         remoteRenderer = null
         remoteVideoRotationDegrees = 0
         remoteAudioTrack = null

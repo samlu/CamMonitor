@@ -389,6 +389,8 @@ export function createWebRtcViewerSession({
         cameraName = sanitized;
         storage.updateCamera(camera.deviceId, { name: sanitized }).catch(() => {});
         onCameraUpdate({ name: sanitized });
+        onCommand({ ...cmd, name: sanitized });
+        return;
       }
       onCommand(cmd);
     };

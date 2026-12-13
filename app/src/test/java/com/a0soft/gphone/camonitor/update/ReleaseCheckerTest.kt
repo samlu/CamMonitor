@@ -109,4 +109,16 @@ class ReleaseCheckerTest {
         val older = ReleaseInfo("1.9.0", "v1.9.0", "v1.9.0", AppConfig.GITHUB_RELEASES_URL, "")
         assertEquals(ReleaseCheckResult.UpToDate, ReleaseChecker.evaluateRelease(older, currentVersionName = "2.0.0"))
     }
+
+    @Test
+    fun testIsAllowedApiRedirectUrlEnforcesHttpsApiGitHubOnly() {
+        assertTrue(ReleaseChecker.isAllowedApiRedirectUrl("https://api.github.com/repos/samlu/CamMonitor/releases/latest"))
+        assertTrue(ReleaseChecker.isAllowedApiRedirectUrl("https://api.github.com:443/repositories/123/releases/latest"))
+        org.junit.Assert.assertFalse(ReleaseChecker.isAllowedApiRedirectUrl("http://api.github.com/repos/samlu/CamMonitor/releases/latest"))
+        org.junit.Assert.assertFalse(ReleaseChecker.isAllowedApiRedirectUrl("https://evil.example.com/releases/latest"))
+        org.junit.Assert.assertFalse(ReleaseChecker.isAllowedApiRedirectUrl("https://api.github.com.evil.com/releases/latest"))
+        org.junit.Assert.assertFalse(ReleaseChecker.isAllowedApiRedirectUrl("https://user:pass@api.github.com/repos/samlu/CamMonitor/releases/latest"))
+        org.junit.Assert.assertFalse(ReleaseChecker.isAllowedApiRedirectUrl("https://api.github.com:8443/repos/samlu/CamMonitor/releases/latest"))
+        org.junit.Assert.assertFalse(ReleaseChecker.isAllowedApiRedirectUrl(""))
+    }
 }

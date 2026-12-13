@@ -9,7 +9,7 @@ CamMonitor is a peer-to-peer camera monitoring Android application running acros
 * **Testability & Quality Assurance:** Architected for 100% deterministic testability with interface-driven abstraction layers, fake implementations, Coroutine `TestDispatcher` time control, and comprehensive Unit, Integration, and Compose UI test suites.
 * **Platform & SDK Targets:**
   * **Application ID / Package Name:** `com.a0soft.gphone.camonitor`
-  * **Current App Version:** `2.0.0` (`versionCode = 200000099`, Protocol v2 — breaking upgrade from v1.x)
+  * **Current App Version:** `2.0.1` (`versionCode = 200000199`, Protocol v2 — breaking upgrade from v1.x)
   * **Minimum SDK (`minSdk`):** `28` (Android 9 Pie)
   * **Target SDK (`targetSdk`):** `37` (Android 17)
   * **Compile SDK (`compileSdk`):** `37`
@@ -203,7 +203,7 @@ Every v2 signaling envelope published on the public MQTT broker carries **zero p
   2. **Topic-Bound Sender Resolution & Replay Window:** Sender is determined by the subscribed opaque topic binding. `v == 2`, `n` matches `^[0-9a-f]{32}$`, `ts` is within `now ± 120s` (overflow-safe), and `seenNonces` is capped fail-closed at `2,000` unexpired entries (expired entries are swept on throttle; unexpired nonces are never evicted).
   3. **AES-256-GCM Decrypt FIRST (with Canonical AAD):** Strictly enforces `iv.size == 12` and `tag.size == 16` with canonical `|`-delimited AAD (`cm2|e2ee|<sender>|<recipient>|<ts>|<n>`, `cm2|pair-req|<paId>|<ts>|<n>`, or `cm2|pair-confirm|<paId>|<pbId>|<ts>|<n>`). Failed auth rolls back the reserved nonce and emits a throttled `WARN` (no stack trace).
   4. **ECDSA P-256 Verify SECOND:** Verifies ASN.1 DER signature over canonical `|`-delimited input covering `iv`, `ct`, and `tag`.
-  5. **Offer HWM, Session ID (`sid`) & SDP/ICE Guards:** `Offer` timestamps are checked against the persisted per-sender High-Water Mark (`OfferReplayGuard`). All session messages (`Offer`, `Answer`, `IceCandidate`, `Reject`, `CameraWaking`) require a 64-bit hex `sid`; stale/mismatched `sid` frames are ignored. Remote `Offer`/`Answer` SDPs undergo structural validation (`v=0`, `≤ 32 KB`, `≤ 512` lines, no control chars, `1..3` allowlisted `m=` sections in `{video, audio, application}`) prior to `setRemoteDescription()`. Loopback and unspecified ICE candidates (`127.x.x.x`, `::1`, `0.0.0.0`, `::`) are filtered bidirectionally on both Android and Web Viewer. Remote/local ICE candidate caches are capped at `200` per peer. DataChannel control frames are capped at `4 KB` with strict numeric/enum validation (`pct 0..100`, `fps 0..240`, `mode ∈ {AUTO, NIGHT, NORMAL}`, `name ≤ 256`). Pairing rate-limit buckets (`pairing:req`, `pairing:confirm`) are reset whenever a fresh pairing inbox topic is subscribed.
+  5. **Offer HWM, Session ID (`sid`) & SDP/ICE Guards:** `Offer` timestamps are checked against the persisted per-sender High-Water Mark (`OfferReplayGuard`). All session messages (`Offer`, `Answer`, `IceCandidate`, `Reject`, `CameraWaking`) require a 64-bit hex `sid`; stale/mismatched `sid` frames are ignored. Remote `Offer`/`Answer` SDPs undergo structural validation (`v=0`, `≤ 32 KB`, `≤ 512` lines, no control chars, `1..3` allowlisted `m=` sections in `{video, audio, application}`) prior to `setRemoteDescription()`. Loopback and unspecified ICE candidates (`127.x.x.x`, `::1`, `0.0.0.0`, `::`) are filtered bidirectionally on both Android and Web Viewer. Remote/local ICE candidate caches are capped at `200` per peer. DataChannel control frames are capped at `4 KB` with strict numeric/enum validation (`pct 0..100`, `fps 0..240`, `mode ∈ {AUTO, NIGHT, NORMAL}`, non-blank `name ≤ 256`). Pairing rate-limit buckets (`pairing:req`, `pairing:confirm`) are reset whenever a fresh pairing inbox topic is subscribed.
 
 ### 2.4 Dynamic Device Renaming Synchronization
 * When a user renames PA (either in Home Screen or while streaming):
@@ -632,7 +632,7 @@ Every v2 signaling envelope published on the public MQTT broker carries **zero p
 * **Header Branding:**
   * App Icon: Layered vector squircle (96dp, dark background `#121212` with cyan/emerald foreground).
   * App Title: `"CamMonitor"` (HeadlineMedium, bold).
-  * Version String: `"Version 2.0.0"` (`BuildConfig.VERSION_NAME`, BodyLarge, muted outline color).
+  * Version String: `"Version 2.0.1"` (`BuildConfig.VERSION_NAME`, BodyLarge, muted outline color).
   * **Check for Updates Action (`FilledTonalButton`):**
     * Allows users to manually query GitHub Releases on demand.
     * Icon: `Icons.Default.Refresh` or a 16dp `CircularProgressIndicator` while checking.
@@ -960,7 +960,7 @@ CamMonitor is distributed as a standalone APK via GitHub Releases. To keep users
 ### 9.3 Release Checker, URL Allowlist & Release R8 Hardening
 * Endpoint: `https://api.github.com/repos/samlu/CamMonitor/releases/latest`
 * Headers: `Accept: application/vnd.github+json`, `User-Agent: CamMonitor-Android/<version>`.
-* Enforces a 256 KB HTTP body cap (`readBoundedUtf8`) and validates `html_url` via `ReleaseChecker.sanitizeReleaseUrl()` strictly against `https://github.com/<owner>/<repo>/` before launching an external browser (falling back to `AppConfig.GITHUB_RELEASES_URL` on any untrusted host/scheme/path).
+* Enforces a 256 KB HTTP body cap (`readBoundedUtf8`), disables blind cross-host HTTP redirects (`instanceFollowRedirects = false`, allowing at most 2 HTTPS redirects strictly to `api.github.com`), and validates `html_url` via `ReleaseChecker.sanitizeReleaseUrl()` strictly against `https://github.com/<owner>/<repo>/` before launching an external browser (falling back to `AppConfig.GITHUB_RELEASES_URL` on any untrusted host/scheme/path).
 * Release APKs enable R8 code minification (`isMinifyEnabled = true`) and resource shrinking (`isShrinkResources = true`) with scoped keep rules in `app/proguard-rules.pro`.
 * Evaluates result against `BuildConfig.VERSION_NAME`:
   * Returns `ReleaseCheckResult.UpdateAvailable(release)` if remote > local.
@@ -995,7 +995,7 @@ To guarantee that every pre-release and final release provides a strictly monoto
 
 * **Hosting, Hardened CSP, SRI & Referrer Policy:** Served statically from `main / docs` on GitHub Pages at `https://samlu.github.io/CamMonitor/viewer/` (with `docs/.nojekyll`, `<meta name="referrer" content="no-referrer">` on both `docs/index.html` and `docs/viewer/index.html`).
   * **Strict CSP (Zero `'unsafe-inline'`):** `default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; script-src 'self'; worker-src 'self' blob:; style-src 'self'; img-src 'self' data: blob:; connect-src wss://broker.hivemq.com:8884 wss://broker.emqx.io:8884; media-src 'self' mediastream: blob:;`.
-  * **Zero-Build ES Modules & SRI-Pinned Vendor Scripts:** Uses vendored `mqtt@5.16.1` (`./vendor/mqtt.min.js?v=5.16.1`) and `jsqr@1.4.0` (`./vendor/jsQR.js?v=1.4.0`) protected with SHA-384 Subresource Integrity (`integrity="sha384-..." crossorigin="anonymous"`) and matched in Service Worker `CACHE_NAME = "cammonitor-viewer-v7"`.
+  * **Zero-Build ES Modules & SRI-Pinned Vendor Scripts:** Uses vendored `mqtt@5.16.1` (`./vendor/mqtt.min.js?v=5.16.1`) and `jsqr@1.4.0` (`./vendor/jsQR.js?v=1.4.0`) protected with SHA-384 Subresource Integrity (`integrity="sha384-..." crossorigin="anonymous"`) and matched in Service Worker `CACHE_NAME = "cammonitor-viewer-v11"`.
 * **WebCrypto Protocol v2 Parity & Fail-Closed Storage (`crypto.js`, `storage.js`, `signaling.js`):**
   * Generates non-extractable EC P-256 `ECDSA` + `ECDH` `CryptoKey` handles stored in `IndexedDB` (`cammonitor_web_db`, `DB_VERSION = 2`). Upgrading from v1 wipes legacy `identity` and `paired_cameras` while keeping `settings`. If structured-cloning `CryptoKey` fails (`DataCloneError`), storage fails closed to ephemeral in-memory storage (`isEphemeral() === true`, surfacing `#ephemeral-storage-banner`) and **never** writes raw PKCS#8 keys to IndexedDB.
   * Maintains an in-memory `camerasCache` `Map` for $O(1)$ paired lookup and evicts cached peer keys on `deleteCamera()`.
@@ -1003,10 +1003,10 @@ To guarantee that every pre-release and final release provides a strictly monoto
   * `resolveBrokerUrl()` always returns a canonical allowlisted `wss://` URL (never echoing user-supplied ports/paths/userinfo) and supports automatic dual-broker failover (`resolveBrokerOrder` / `getAlternateBrokerUrl`).
 * **Signaling, WebRTC & DOM Hardening (`webrtc.js`, `app.js`, `sw.js`):**
   * Enforces per-attempt `sid`, caps remote/local ICE candidates at `200`, caps DataChannel payloads at `4 KB` with numeric/enum bounds validation, escapes `'` (`&#39;`) in `escapeHtml()`, and renders diagnostic logs exclusively via safe DOM `textContent`.
-  * Service Worker (`docs/viewer/sw.js`, `cammonitor-viewer-v7`) uses **network-first** for HTML/CSS/`src/*.js` and **cache-first** for version-pinned `vendor/*` and `icons/*`.
+  * Service Worker (`docs/viewer/sw.js`, `cammonitor-viewer-v11`) uses **network-first** for HTML/CSS/`src/*.js` and **cache-first** for version-pinned `vendor/*` and `icons/*`.
 * **Automated Verification Suites:**
-  * `node --test docs/viewer/test/*.test.js` (`config.test.js`, `crypto.test.js`, `pairing.test.js`, `signaling.test.js`, `storage.test.js`, `ui-i18n.test.js`, `webrtc.test.js` — 45 tests).
-  * `.\gradlew.bat testDebugUnitTest` (195 JVM tests across 33 suites, including bidirectional Protocol v2 `WebViewerCryptoInteropTest` ↔ `interop-bridge.mjs` and 4-locale `LocaleResourcesTest`).
+  * `node --test docs/viewer/test/*.test.js` (`config.test.js`, `crypto.test.js`, `pairing.test.js`, `signaling.test.js`, `storage.test.js`, `ui-i18n.test.js`, `webrtc.test.js` — 48 tests).
+  * `.\gradlew.bat testDebugUnitTest` (208 JVM tests across 34 suites, including bidirectional Protocol v2 `WebViewerCryptoInteropTest` ↔ `interop-bridge.mjs`, `VideoOutputTargetTest`, and 4-locale `LocaleResourcesTest`).
 
 
 

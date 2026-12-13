@@ -624,3 +624,37 @@ test("startListening(null) preserves active failover broker connection and Envel
   assert.equal(sig.getActiveBrokerHost(), "broker.emqx.io");
   await sig.stopListening();
 });
+
+test("setActivePairingContext resets pairing:confirm rate-limit cooldown for fresh OTP attempt", async () => {
+  const ctx = await setupPair();
+  const oldOtp = "old-otp-0123456789abcdefghijklmnopqrstuvwxyz";
+  const newOtp = "new-otp-0123456789abcdefghijklmnopqrstuvwxyz";
+  const paPkHash = await computePublicKeyHash(ctx.pa.publicKeySpkiBase64);
+
+  ctx.processor.setActivePairingContext(oldOtp, ctx.paId, paPkHash);
+  // Trigger 10 auth failures to put pairing:confirm into 5s cooldown
+  for (let i = 0; i < 10; i++) {
+    assert.equal(await ctx.processor.processIncomingPairConfirm("not-json"), null);
+  }
+
+  // Starting a fresh OTP pairing session resets pairing:confirm bucket immediately
+  ctx.processor.setActivePairingContext(newOtp, ctx.paId, paPkHash);
+  const confirmKey = await deriveOtpConfirmKey(newOtp);
+  const confirmEnv = await createPairConfirmEnvelope({
+    paDeviceId: ctx.paId,
+    pbDeviceId: ctx.pbId,
+    plaintextJson: JSON.stringify({
+      type: "PAIR_CONFIRM",
+      paDeviceId: ctx.paId,
+      paName: "Baby Cam",
+      paPublicKeyBase64: ctx.pa.publicKeySpkiBase64
+    }),
+    otpConfirmKey: confirmKey,
+    ecdsaPrivateKey: ctx.pa.ecdsaPrivateKey,
+    timestamp: ctx.getNow()
+  });
+
+  const ok = await ctx.processor.processIncomingPairConfirm(confirmEnv);
+  assert.ok(ok, "Fresh pairing session must not be blocked by prior pairing cooldown");
+  assert.equal(ok.message.paName, "Baby Cam");
+});

@@ -343,6 +343,7 @@ private suspend fun handleScannedQr(
         updateStatus(context.getString(R.string.viewer_pairing_broker_failed))
     } else {
         signalingClient.refreshSubscriptions()
+        updateStatus(context.getString(R.string.viewer_pairing_authenticating, payload.name))
     }
 
     val request = SignalingMessage.PairRequest(
@@ -351,8 +352,7 @@ private suspend fun handleScannedQr(
         pbPublicKeyBase64 = securityRepo.getDevicePublicKeyBase64()
     )
 
-    updateStatus(context.getString(R.string.viewer_pairing_authenticating, payload.name))
-
+    var showedAuthenticating = connected
     var isFinished = false
 
     val outcome = withTimeoutOrNull(20.seconds) {
@@ -362,7 +362,11 @@ private suspend fun handleScannedQr(
             while (isActive && !result.isCompleted && attempts < 15) {
                 attempts++
                 AppLogger.i("ViewerPairing", "Sending v2 PAIR_REQUEST to ${payload.deviceId} (Attempt #$attempts)")
-                signalingClient.sendPairRequest(payload.deviceId, payload.secret, request)
+                val sent = signalingClient.sendPairRequest(payload.deviceId, payload.secret, request)
+                if (sent && !showedAuthenticating) {
+                    showedAuthenticating = true
+                    updateStatus(context.getString(R.string.viewer_pairing_authenticating, payload.name))
+                }
                 delay(1200.milliseconds)
             }
         }
@@ -430,7 +434,11 @@ private suspend fun handleScannedQr(
         } else {
             updateStatus(detail ?: context.getString(R.string.viewer_pairing_timeout))
             delay(2500.milliseconds)
-            signalingClient.stopListening()
+            if (CameraMonitorService.isRunning) {
+                signalingClient.refreshSubscriptions()
+            } else {
+                signalingClient.stopListeningAsync()
+            }
             onRetry()
             return
         }
@@ -441,7 +449,11 @@ private suspend fun handleScannedQr(
         securityRepo.clearPairingContext()
         updateStatus(context.getString(R.string.viewer_pairing_timeout))
         delay(2500L.milliseconds)
-        signalingClient.stopListening()
+        if (CameraMonitorService.isRunning) {
+            signalingClient.refreshSubscriptions()
+        } else {
+            signalingClient.stopListeningAsync()
+        }
         onRetry()
     }
 }

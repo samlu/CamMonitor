@@ -55,6 +55,7 @@ import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 import kotlin.coroutines.resume
@@ -154,14 +155,18 @@ class MqttSignalingClient(
     private val _activeBrokerHostFlow = MutableStateFlow(PRIMARY_BROKER_HOST)
     override val activeBrokerHostFlow: StateFlow<String> = _activeBrokerHostFlow.asStateFlow()
 
+    @Volatile
     private var activeClient: Mqtt3AsyncClient? = null
-    private var clientGeneration: Long = 0L
+    private val clientGeneration = AtomicLong(0L)
     private val lifecycleGate = SignalingLifecycleGate()
     private val isListeningWanted: Boolean get() = lifecycleGate.isListeningWanted
     private val inFlightConnectJob = AtomicReference<Job?>(null)
+    @Volatile
     private var preferredBrokerHost: String? = null
-    private var reconnectJob: Job? = null
-    private var rolloverJob: Job? = null
+    private val jobLock = Any()
+    private val reconnectJob = AtomicReference<Job?>(null)
+    private val rolloverJob = AtomicReference<Job?>(null)
+    @Volatile
     private var lastSyncedDayBucket: Long = Long.MIN_VALUE
     private val connectMutex = Mutex()
     private val subscriptionMutex = Mutex()
@@ -243,7 +248,7 @@ class MqttSignalingClient(
                     override fun onAvailable(network: Network) {
                         AppLogger.i(tag, "Network available callback received")
                         if (isListeningWanted && !_isConnectedFlow.value) {
-                            reconnectJob?.cancel()
+                            reconnectJob.getAndSet(null)?.cancel()
                             triggerReconnectLoop()
                         }
                     }
@@ -290,8 +295,7 @@ class MqttSignalingClient(
             this.preferredBrokerHost = normalizedPreferred
         }
         val myEpoch = lifecycleGate.beginStart(forceNewEpoch = true)
-        reconnectJob?.cancel()
-        reconnectJob = null
+        reconnectJob.getAndSet(null)?.cancel()
         inFlightConnectJob.getAndSet(null)?.cancel()
         val success = connectWithRetry(forceNew = true, expectedEpoch = myEpoch)
         if (!success && lifecycleGate.isStartStillActive(myEpoch)) {
@@ -305,22 +309,25 @@ class MqttSignalingClient(
     override suspend fun refreshSubscriptions() {
         val client = activeClient ?: return
         if (!_isConnectedFlow.value || !client.state.isConnected) return
-        val gen = clientGeneration
+        val gen = clientGeneration.get()
         syncSubscriptions(client, gen)
     }
 
     private fun ensureRolloverWatcher() {
-        if (rolloverJob?.isActive == true) return
-        rolloverJob = scope.launch {
-            while (isActive && isListeningWanted) {
-                delay(ROLLOVER_CHECK_INTERVAL_MIN.minutes)
-                if (!isListeningWanted) break
-                val currentBucket = ProtocolV2.dayBucketFor(timeProvider.currentTimeMillis())
-                if (currentBucket != lastSyncedDayBucket && _isConnectedFlow.value) {
-                    AppLogger.i(tag, "UTC day bucket rolled over ($lastSyncedDayBucket -> $currentBucket); refreshing v2 topics")
-                    refreshSubscriptions()
+        synchronized(jobLock) {
+            if (rolloverJob.get()?.isActive == true) return
+            val job = scope.launch {
+                while (isActive && isListeningWanted) {
+                    delay(ROLLOVER_CHECK_INTERVAL_MIN.minutes)
+                    if (!isListeningWanted) break
+                    val currentBucket = ProtocolV2.dayBucketFor(timeProvider.currentTimeMillis())
+                    if (currentBucket != lastSyncedDayBucket && _isConnectedFlow.value) {
+                        AppLogger.i(tag, "UTC day bucket rolled over ($lastSyncedDayBucket -> $currentBucket); refreshing v2 topics")
+                        refreshSubscriptions()
+                    }
                 }
             }
+            rolloverJob.getAndSet(job)?.cancel()
         }
     }
 
@@ -352,7 +359,7 @@ class MqttSignalingClient(
         if (!lifecycleGate.isStartStillActive(expectedEpoch)) return@withLock false
         val currentClient = activeClient
         if (!forceNew && _isConnectedFlow.value && currentClient != null && currentClient.state.isConnected) {
-            syncSubscriptions(currentClient, clientGeneration)
+            syncSubscriptions(currentClient, clientGeneration.get())
             return@withLock true
         }
 
@@ -362,7 +369,7 @@ class MqttSignalingClient(
         activeClient = null
         subscribedTopics.clear()
 
-        val currentGen = ++clientGeneration
+        val currentGen = clientGeneration.incrementAndGet()
         val brokers = resolveBrokerOrder(preferredBrokerHost)
 
         for (broker in brokers) {
@@ -441,13 +448,13 @@ class MqttSignalingClient(
                 .serverAddress(socketAddress)
                 .sslConfig(sslConfig)
                 .addConnectedListener {
-                    if (generation == clientGeneration) {
+                    if (generation == clientGeneration.get()) {
                         hasEverConnected = true
                         AppLogger.i(tag, "MQTT connected callback (gen=$generation, broker=$expectedHost)")
                     }
                 }
                 .addDisconnectedListener { context ->
-                    if (generation == clientGeneration && hasEverConnected) {
+                    if (generation == clientGeneration.get() && hasEverConnected) {
                         AppLogger.w(tag, "MQTT disconnected (gen=$generation, broker=$expectedHost): ${context.cause.message}")
                         _isConnectedFlow.value = false
                         subscribedTopics.clear()
@@ -489,7 +496,7 @@ class MqttSignalingClient(
             }
         } ?: return false
 
-        if (generation != clientGeneration || !lifecycleGate.isStartStillActive(expectedEpoch)) {
+        if (generation != clientGeneration.get() || !lifecycleGate.isStartStillActive(expectedEpoch)) {
             try { connectedClient.disconnect() } catch (_: Exception) {}
             return false
         }
@@ -547,7 +554,7 @@ class MqttSignalingClient(
 
     private suspend fun syncSubscriptions(client: Mqtt3AsyncClient, generation: Long): Boolean =
         subscriptionMutex.withLock {
-            if (generation != clientGeneration || !client.state.isConnected) return@withLock false
+            if (generation != clientGeneration.get() || !client.state.isConnected) return@withLock false
             val nowMs = timeProvider.currentTimeMillis()
             val desired = computeDesiredBindings(nowMs)
             lastSyncedDayBucket = ProtocolV2.dayBucketFor(nowMs)
@@ -634,22 +641,25 @@ class MqttSignalingClient(
     private fun triggerReconnectLoop() {
         val expectedEpoch = lifecycleGate.currentEpoch()
         if (!lifecycleGate.isStartStillActive(expectedEpoch)) return
-        if (reconnectJob?.isActive == true) return
-        reconnectJob = scope.launch {
-            var delayMs = 2000L
-            while (isActive && lifecycleGate.isStartStillActive(expectedEpoch) && !_isConnectedFlow.value) {
-                AppLogger.i(tag, "Scheduled reconnect in ${delayMs}ms...")
-                delay(delayMs.milliseconds)
-                if (!isActive || !lifecycleGate.isStartStillActive(expectedEpoch) || _isConnectedFlow.value) break
+        synchronized(jobLock) {
+            if (reconnectJob.get()?.isActive == true) return
+            val job = scope.launch {
+                var delayMs = 2000L
+                while (isActive && lifecycleGate.isStartStillActive(expectedEpoch) && !_isConnectedFlow.value) {
+                    AppLogger.i(tag, "Scheduled reconnect in ${delayMs}ms...")
+                    delay(delayMs.milliseconds)
+                    if (!isActive || !lifecycleGate.isStartStillActive(expectedEpoch) || _isConnectedFlow.value) break
 
-                val success = connectWithRetry(expectedEpoch = expectedEpoch)
-                if (success) {
-                    AppLogger.i(tag, "Reconnection successfully restored signaling on ${_activeBrokerHostFlow.value}")
-                    ensureRolloverWatcher()
-                    break
+                    val success = connectWithRetry(expectedEpoch = expectedEpoch)
+                    if (success) {
+                        AppLogger.i(tag, "Reconnection successfully restored signaling on ${_activeBrokerHostFlow.value}")
+                        ensureRolloverWatcher()
+                        break
+                    }
+                    delayMs = (delayMs * 2).coerceAtMost(AppConfig.SIGNALING_MAX_RECONNECT_BACKOFF_MS)
                 }
-                delayMs = (delayMs * 2).coerceAtMost(AppConfig.SIGNALING_MAX_RECONNECT_BACKOFF_MS)
             }
+            reconnectJob.getAndSet(job)?.cancel()
         }
     }
 
@@ -756,23 +766,27 @@ class MqttSignalingClient(
     }
 
     private suspend fun awaitConnection(timeoutMs: Long = 10_000L): Boolean {
+        val expectedEpoch = lifecycleGate.currentEpoch()
+        if (!lifecycleGate.isStartStillActive(expectedEpoch)) return false
         val currentClient = activeClient
         if (_isConnectedFlow.value && currentClient != null && currentClient.state.isConnected) return true
-        _isConnectedFlow.value = false
-        startListening(preferredBrokerHost)
+        val connectedNow = connectWithRetry(forceNew = false, expectedEpoch = expectedEpoch)
+        if (connectedNow) return true
+        if (!lifecycleGate.isStartStillActive(expectedEpoch)) return false
         return withTimeoutOrNull(timeoutMs.milliseconds) {
             _isConnectedFlow.first { it }
         } ?: false
     }
 
     private suspend fun publishEnvelope(targetTopic: String, envelope: SignalingEnvelope, label: String): Boolean {
+        if (!lifecycleGate.isListeningWanted) return false
         val startPublish = System.currentTimeMillis()
         var connected = awaitConnection(7000L)
-        if (!connected) {
+        if (!connected && lifecycleGate.isListeningWanted) {
             AppLogger.w(tag, "First awaitConnection failed before publishing $label, retrying...")
             connected = awaitConnection(5000L)
         }
-        if (!connected) {
+        if (!connected || !lifecycleGate.isListeningWanted) {
             AppLogger.e(tag, "Cannot publish $label: MQTT not connected")
             return false
         }
@@ -781,10 +795,12 @@ class MqttSignalingClient(
         val firstOk = publishOnce(activeClient, targetTopic, payload, startPublish, label)
         if (firstOk) return true
 
-        // Zombie TCP socket or PUBACK timeout -> reconnect cleanly and retry once
+        // Zombie TCP socket or PUBACK timeout -> reconnect cleanly and retry once,
+        // only if signaling is still desired (never resurrect MQTT after stopListeningAsync).
+        if (!lifecycleGate.isListeningWanted) return false
         AppLogger.w(tag, "Reconnecting MQTT after $label publish failure/timeout...")
         val recovered = forceReconnect(_activeBrokerHostFlow.value)
-        if (!recovered) return false
+        if (!recovered || !lifecycleGate.isListeningWanted) return false
         return publishOnce(activeClient, targetTopic, payload, System.currentTimeMillis(), label)
     }
 
@@ -880,10 +896,10 @@ class MqttSignalingClient(
 
     private fun beginStopInternal(): Long {
         val stopEpoch = lifecycleGate.beginStop()
-        reconnectJob?.cancel()
-        reconnectJob = null
-        rolloverJob?.cancel()
-        rolloverJob = null
+        synchronized(jobLock) {
+            reconnectJob.getAndSet(null)?.cancel()
+            rolloverJob.getAndSet(null)?.cancel()
+        }
         inFlightConnectJob.getAndSet(null)?.cancel()
         return stopEpoch
     }

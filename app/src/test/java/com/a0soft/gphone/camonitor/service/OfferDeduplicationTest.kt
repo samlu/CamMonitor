@@ -79,4 +79,19 @@ class OfferDeduplicationTest {
         val (actionExpired, _) = tracker.evaluate("viewer-1", "v=0\r\noffer-A", sidB, 20_000L, isPeerAlive = true)
         assertEquals(OfferDedupAction.CREATE_NEW_PEER, actionExpired)
     }
+
+    @Test
+    fun staleSessionClearPeerDoesNotWipeNewerSession() {
+        val tracker = OfferDeduplicationTracker(dedupWindowMs = 15_000L)
+        val (_, session1) = tracker.evaluate("viewer-1", "v=0\r\noffer-A", sidA, 1_000L, isPeerAlive = false)
+        val (_, session2) = tracker.evaluate("viewer-1", "v=0\r\noffer-B", sidB, 2_000L, isPeerAlive = true)
+
+        // Late failure callback from replaced pc1 must NOT wipe pc2's active session
+        tracker.clearPeer("viewer-1", session1)
+        assertEquals(sidB, tracker.activeSessionId("viewer-1"))
+
+        // Current session's own failure cleanly clears the entry
+        tracker.clearPeer("viewer-1", session2)
+        assertNull(tracker.activeSessionId("viewer-1"))
+    }
 }

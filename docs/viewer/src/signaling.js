@@ -205,6 +205,9 @@ export function createPeerRateLimiter({
         st.cooldownUntilMs = 0;
       }
     },
+    remove(key) {
+      states.delete(key);
+    },
     clear() {
       states.clear();
     }
@@ -266,6 +269,7 @@ export function createEnvelopeProcessor({
       expectedPaPkHash,
       expiresAt: nowFn() + ttlMs
     };
+    rateLimiter.remove?.("pairing:confirm");
   }
 
   function getActivePairingContext() {

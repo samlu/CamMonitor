@@ -333,6 +333,15 @@ test("WebRtcViewerSession enforces v2 sid, ICE candidate cap (200), DataChannel 
   paDc.onmessage({ data: JSON.stringify({ cmd: "BATTERY", pct: 77, charging: true }) });
   assert.deepEqual(receivedCommands[0], { cmd: "BATTERY", pct: 77, charging: true });
 
+  // RENAME command strips ISO control chars and clamps to 32 chars before onCommand / storage
+  paDc.onmessage({
+    data: JSON.stringify({ cmd: "RENAME", name: "  \u0000Nursery\u0007_" + "X".repeat(40) })
+  });
+  const renameCmd = receivedCommands.at(-1);
+  assert.equal(renameCmd.cmd, "RENAME");
+  assert.equal(renameCmd.name, ("Nursery_" + "X".repeat(40)).slice(0, 32));
+  assert.equal((await storage.getCamera("pa-1")).name, renameCmd.name);
+
   // PTT interrupted during prompt
   const firstPtt = session.startPtt();
   session.stopPtt();

@@ -61,3 +61,6 @@ Thumbs.db
 *.swp
 *~
 *.bak
+
+# Internal code review notes (untracked)
+code_review_internal/

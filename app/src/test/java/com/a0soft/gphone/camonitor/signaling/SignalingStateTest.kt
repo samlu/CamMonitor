@@ -170,6 +170,12 @@ class SignalingStateTest {
         val reconnectEpoch = gate.beginStart(forceNewEpoch = true)
         assertFalse(gate.isStartStillActive(cam4StartEpoch))
         assertTrue(gate.isStartStillActive(reconnectEpoch))
+
+        // 6. After stop, checking current epoch for outbound awaitConnection/publish must stay stopped
+        val finalStopEpoch = gate.beginStop()
+        assertFalse(gate.isListeningWanted)
+        assertFalse(gate.isStartStillActive(finalStopEpoch))
+        assertTrue(gate.shouldExecuteDisconnect(finalStopEpoch))
     }
 
     @Test

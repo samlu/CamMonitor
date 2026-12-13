@@ -514,10 +514,6 @@ function openViewer(cam) {
           viewerState.fps = cmd.fps;
           renderViewerHud();
           break;
-        case "RENAME":
-          activeCamera.name = cmd.name;
-          renderViewerHud();
-          break;
         default:
           break;
       }
