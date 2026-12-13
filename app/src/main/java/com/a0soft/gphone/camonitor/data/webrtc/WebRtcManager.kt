@@ -20,6 +20,80 @@ data class PeerConnectionStateEvent(
     val state: PeerConnection.PeerConnectionState
 )
 
+internal data class VideoOutputFormat(
+    val width: Int,
+    val height: Int,
+    val fps: Int
+)
+
+/**
+ * Thread-safe holder for active WebRTC video output dimensions and optional FPS cap.
+ * Prevents CameraX rebinds (e.g., Day <-> Night transitions firing onFpsDetermined)
+ * from reverting dynamically adjusted output dimensions or FPS caps back to initial
+ * startCameraCapture() parameters.
+ */
+internal class VideoOutputTarget(
+    private val defaultWidth: Int = AppConfig.VIDEO_WIDTH,
+    private val defaultHeight: Int = AppConfig.VIDEO_HEIGHT,
+    private val defaultFps: Int = AppConfig.VIDEO_TARGET_FPS
+) {
+    private data class State(
+        val width: Int,
+        val height: Int,
+        val hardwareFps: Int,
+        val maxFps: Int?
+    ) {
+        fun toFormat(): VideoOutputFormat {
+            val effectiveFps = maxFps?.let { minOf(hardwareFps, it) } ?: hardwareFps
+            return VideoOutputFormat(width = width, height = height, fps = effectiveFps)
+        }
+    }
+
+    @Volatile
+    private var state = State(defaultWidth, defaultHeight, defaultFps, maxFps = null)
+
+    fun currentFormat(): VideoOutputFormat = state.toFormat()
+
+    @Synchronized
+    fun configureInitial(width: Int, height: Int, fps: Int): VideoOutputFormat {
+        val nextWidth = if (width > 0) width else defaultWidth
+        val nextHeight = if (height > 0) height else defaultHeight
+        val nextFps = if (fps > 0) fps else defaultFps
+        state = State(nextWidth, nextHeight, nextFps, maxFps = null)
+        return state.toFormat()
+    }
+
+    @Synchronized
+    fun updateResolution(width: Int, height: Int): VideoOutputFormat {
+        val nextWidth = if (width > 0) width else state.width
+        val nextHeight = if (height > 0) height else state.height
+        state = state.copy(width = nextWidth, height = nextHeight)
+        return state.toFormat()
+    }
+
+    @Synchronized
+    fun updateOutput(width: Int, height: Int, maxFps: Int?): VideoOutputFormat {
+        val nextWidth = if (width > 0) width else state.width
+        val nextHeight = if (height > 0) height else state.height
+        val nextMaxFps = maxFps?.takeIf { it > 0 }
+        state = state.copy(width = nextWidth, height = nextHeight, maxFps = nextMaxFps)
+        return state.toFormat()
+    }
+
+    @Synchronized
+    fun onHardwareFpsDetermined(hardwareFps: Int): VideoOutputFormat {
+        val nextHardwareFps = if (hardwareFps > 0) hardwareFps else state.hardwareFps
+        state = state.copy(hardwareFps = nextHardwareFps)
+        return state.toFormat()
+    }
+
+    @Synchronized
+    fun reset(): VideoOutputFormat {
+        state = State(defaultWidth, defaultHeight, defaultFps, maxFps = null)
+        return state.toFormat()
+    }
+}
+
 class WebRtcManager(private val context: Context) {
     private val tag = "WebRtcManager"
 
@@ -64,6 +138,17 @@ class WebRtcManager(private val context: Context) {
 
     private val _streamFps = MutableStateFlow(AppConfig.VIDEO_TARGET_FPS)
     val streamFps: StateFlow<Int> = _streamFps.asStateFlow()
+
+    private val videoOutputTarget = VideoOutputTarget()
+
+    internal fun setTargetVideoFormat(width: Int, height: Int, maxFps: Int? = null) {
+        val target = videoOutputTarget.updateOutput(width, height, maxFps)
+        _streamFps.value = target.fps
+        videoSource?.adaptOutputFormat(target.width, target.height, target.fps)
+        peerConnections.values.forEach { pc ->
+            configureVideoSenders(pc)
+        }
+    }
 
     private val _remoteStreamFps = MutableStateFlow(AppConfig.VIDEO_TARGET_FPS)
     val remoteStreamFps: StateFlow<Int> = _remoteStreamFps.asStateFlow()
@@ -202,6 +287,8 @@ class WebRtcManager(private val context: Context) {
             releaseCameraHardwareOnly()
         }
 
+        val initialFormat = videoOutputTarget.configureInitial(width, height, fps)
+
         val capturer = com.a0soft.gphone.camonitor.data.camera.CameraXVideoCapturer(context, preferNightMode = true).apply {
             onCameraError = { errorDescription ->
                 AppLogger.e(tag, "Camera error: $errorDescription")
@@ -220,13 +307,14 @@ class WebRtcManager(private val context: Context) {
                     )
                 )
             }
-            onFpsDetermined = { fps ->
-                _streamFps.value = fps
-                videoSource?.adaptOutputFormat(width, height, fps)
+            onFpsDetermined = { determinedFps ->
+                val target = videoOutputTarget.onHardwareFpsDetermined(determinedFps)
+                _streamFps.value = target.fps
+                videoSource?.adaptOutputFormat(target.width, target.height, target.fps)
                 peerConnections.values.forEach { pc ->
                     configureVideoSenders(pc)
                 }
-                broadcastDataChannelCommand(ControlCommand.FpsReport(fps))
+                broadcastDataChannelCommand(ControlCommand.FpsReport(target.fps))
             }
         }
         capturer.setNightModeSetting(_nightModeSetting.value)
@@ -241,12 +329,13 @@ class WebRtcManager(private val context: Context) {
         surfaceTextureHelper = helper
         val vSource = factory.createVideoSource(capturer.isScreencast)
         videoSource = vSource
-        vSource.adaptOutputFormat(width, height, capturer.finalFps)
+        val initialTarget = videoOutputTarget.onHardwareFpsDetermined(capturer.finalFps)
+        vSource.adaptOutputFormat(initialTarget.width, initialTarget.height, initialTarget.fps)
 
         capturer.initialize(helper, context, vSource.capturerObserver)
-        capturer.startCapture(width, height, fps)
+        capturer.startCapture(initialFormat.width, initialFormat.height, initialFormat.fps)
         isCameraCapturing = true
-        _streamFps.value = capturer.finalFps
+        _streamFps.value = initialTarget.fps
 
         val track = factory.createVideoTrack("CAM_VIDEO_TRACK", vSource).apply {
             setEnabled(true)
@@ -292,7 +381,7 @@ class WebRtcManager(private val context: Context) {
             }
         }
 
-        AppLogger.i(tag, "Camera capture started: ${width}x${height}@${fps}fps (back camera)")
+        AppLogger.i(tag, "Camera capture started: ${initialFormat.width}x${initialFormat.height}@${initialFormat.fps}fps (back camera)")
     }
 
     fun configureVideoSender(sender: RtpSender?) {
@@ -357,6 +446,8 @@ class WebRtcManager(private val context: Context) {
             _activeViewersCount.value = 0
 
             releaseCameraHardwareOnly()
+            videoOutputTarget.reset()
+            _streamFps.value = AppConfig.VIDEO_TARGET_FPS
 
             localAudioTrack?.dispose()
             localAudioTrack = null

@@ -117,7 +117,9 @@ export function parseControlCommand(jsonStr) {
       case "PTT_STOP":
         return { cmd: "PTT_STOP" };
       case "RENAME":
-        if (typeof obj.name !== "string" || obj.name.length > 256) return null;
+        if (typeof obj.name !== "string" || obj.name.trim().length === 0 || obj.name.length > 256) {
+          return null;
+        }
         return { cmd: "RENAME", name: obj.name };
       case "BATTERY":
         if (typeof obj.pct !== "number" || !Number.isFinite(obj.pct) || obj.pct < 0 || obj.pct > 100) {

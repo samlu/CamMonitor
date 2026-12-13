@@ -546,7 +546,7 @@ sealed class ControlCommand {
                     "PTT_STOP" -> PttStop
                     "RENAME" -> {
                         val rawName = json.getString("name")
-                        if (rawName.length > 256) return null
+                        if (rawName.isBlank() || rawName.length > 256) return null
                         Rename(name = rawName)
                     }
                     "BATTERY" -> {

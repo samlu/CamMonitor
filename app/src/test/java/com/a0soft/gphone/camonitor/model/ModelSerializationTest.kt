@@ -142,6 +142,8 @@ class ModelSerializationTest {
 
         // Security bounds checks
         assertNull("Oversized >4KB DataChannel command must be rejected", ControlCommand.fromJson("""{"cmd":"RENAME","name":"${"a".repeat(ProtocolV2.MAX_DATACHANNEL_BYTES + 10)}"}"""))
+        assertNull("Empty rename must be rejected", ControlCommand.fromJson("""{"cmd":"RENAME","name":""}"""))
+        assertNull("Whitespace-only rename must be rejected", ControlCommand.fromJson("""{"cmd":"RENAME","name":"   \t\n  "}"""))
         assertNull("Rename >256 chars must be rejected", ControlCommand.fromJson("""{"cmd":"RENAME","name":"${"a".repeat(257)}"}"""))
         assertNull("Battery pct < 0 must be rejected", ControlCommand.fromJson("""{"cmd":"BATTERY","pct":-1,"charging":false}"""))
         assertNull("Battery pct > 100 must be rejected", ControlCommand.fromJson("""{"cmd":"BATTERY","pct":101,"charging":false}"""))

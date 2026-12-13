@@ -49,6 +49,8 @@ test("parseControlCommand round-trips all 10 variants and enforces 4 KB cap & nu
   assert.equal(parseControlCommand(hugeCmd), null);
 
   // Bounds checks
+  assert.equal(parseControlCommand(JSON.stringify({ cmd: "RENAME", name: "" })), null);
+  assert.equal(parseControlCommand(JSON.stringify({ cmd: "RENAME", name: "   \t\n " })), null);
   assert.equal(parseControlCommand(JSON.stringify({ cmd: "RENAME", name: "x".repeat(257) })), null);
   assert.equal(parseControlCommand(JSON.stringify({ cmd: "BATTERY", pct: -1, charging: false })), null);
   assert.equal(parseControlCommand(JSON.stringify({ cmd: "BATTERY", pct: 101, charging: false })), null);
