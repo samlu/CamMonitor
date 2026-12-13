@@ -9,7 +9,7 @@ CamMonitor is a peer-to-peer camera monitoring Android application running acros
 * **Testability & Quality Assurance:** Architected for 100% deterministic testability with interface-driven abstraction layers, fake implementations, Coroutine `TestDispatcher` time control, and comprehensive Unit, Integration, and Compose UI test suites.
 * **Platform & SDK Targets:**
   * **Application ID / Package Name:** `com.a0soft.gphone.camonitor`
-  * **Current App Version:** `2.0.1` (`versionCode = 200000199`, Protocol v2 — breaking upgrade from v1.x)
+  * **Current App Version:** `2.0.2` (`versionCode = 200000299`, Protocol v2 — breaking upgrade from v1.x)
   * **Minimum SDK (`minSdk`):** `28` (Android 9 Pie)
   * **Target SDK (`targetSdk`):** `37` (Android 17)
   * **Compile SDK (`compileSdk`):** `37`
@@ -632,7 +632,7 @@ Every v2 signaling envelope published on the public MQTT broker carries **zero p
 * **Header Branding:**
   * App Icon: Layered vector squircle (96dp, dark background `#121212` with cyan/emerald foreground).
   * App Title: `"CamMonitor"` (HeadlineMedium, bold).
-  * Version String: `"Version 2.0.1"` (`BuildConfig.VERSION_NAME`, BodyLarge, muted outline color).
+  * Version String: `"Version 2.0.2"` (`BuildConfig.VERSION_NAME`, BodyLarge, muted outline color).
   * **Check for Updates Action (`FilledTonalButton`):**
     * Allows users to manually query GitHub Releases on demand.
     * Icon: `Icons.Default.Refresh` or a 16dp `CircularProgressIndicator` while checking.
