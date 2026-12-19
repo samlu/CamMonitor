@@ -157,10 +157,63 @@ export function extractCandidateIp(candidateSdp) {
   return parts.length >= 5 ? parts[4] : "";
 }
 
+function expandIpv6Groups(ip) {
+  const halves = ip.split("::");
+  if (halves.length > 2) return null;
+
+  const parsePart = (part, allowIpv4Tail) => {
+    if (!part) return [];
+    const tokens = part.split(":");
+    const groups = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (!tok) return null;
+      if (tok.includes(".")) {
+        if (!allowIpv4Tail || i !== tokens.length - 1) return null;
+        const octets = tok.split(".");
+        if (octets.length !== 4) return null;
+        const bytes = octets.map((o) => (/^\d{1,3}$/.test(o) ? Number(o) : -1));
+        if (bytes.some((b) => b < 0 || b > 255)) return null;
+        groups.push((bytes[0] << 8) | bytes[1], (bytes[2] << 8) | bytes[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
+        groups.push(parseInt(tok, 16));
+      }
+    }
+    return groups;
+  };
+
+  if (halves.length === 1) {
+    const all = parsePart(halves[0], true);
+    return all && all.length === 8 ? all : null;
+  }
+
+  const head = parsePart(halves[0], false);
+  const tail = parsePart(halves[1], true);
+  if (!head || !tail) return null;
+  const fillCount = 8 - head.length - tail.length;
+  if (fillCount < 1) return null;
+  return [...head, ...new Array(fillCount).fill(0), ...tail];
+}
+
 export function isLoopbackIp(ip) {
   if (!ip) return false;
   const lower = ip.toLowerCase();
-  return lower === "::1" || lower === "::" || lower === "0.0.0.0" || lower.startsWith("127.");
+  if (!lower.includes(":")) {
+    return lower === "0.0.0.0" || lower.startsWith("127.");
+  }
+  const g = expandIpv6Groups(lower);
+  if (!g) return false;
+  const headZero = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0;
+  if (!headZero) return false;
+  // Unspecified (::, 0:0:0:0:0:0:0:0) or loopback (::1, 0:0:0:0:0:0:0:1)
+  if (g[5] === 0 && g[6] === 0 && (g[7] === 0 || g[7] === 1)) return true;
+  // IPv4-mapped IPv6 (::ffff:0.0.0.0, ::ffff:127.x.x.x, ::ffff:7f00:1, expanded forms)
+  if (g[5] === 0xffff) {
+    if (g[6] === 0 && g[7] === 0) return true;
+    if ((g[6] >>> 8) === 127) return true;
+  }
+  return false;
 }
 
 export function isPrivateLocalIp(ip) {

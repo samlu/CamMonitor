@@ -223,6 +223,16 @@ class SignalingStateTest {
         val ipv6Loopback = "candidate:2 1 udp 2122202367 ::1 44380 typ host generation 0"
         val ipv4Unspecified = "candidate:3 1 udp 2122202367 0.0.0.0 44380 typ host generation 0"
         val ipv6Unspecified = "candidate:4 1 udp 2122202367 :: 44380 typ host generation 0"
+        val ipv6ExpandedLoopback = "candidate:4 1 udp 2122202367 0:0:0:0:0:0:0:1 44380 typ host generation 0"
+        val ipv6PaddedLoopback = "candidate:4 1 udp 2122202367 0000:0000:0000:0000:0000:0000:0000:0001 44380 typ host generation 0"
+        val ipv6ExpandedUnspecified = "candidate:4 1 udp 2122202367 0:0:0:0:0:0:0:0 44380 typ host generation 0"
+        val ipv4MappedLoopback = "candidate:4 1 udp 2122202367 ::ffff:127.0.0.1 44380 typ host generation 0"
+        val ipv4MappedLoopbackExpanded = "candidate:4 1 udp 2122202367 0:0:0:0:0:ffff:127.0.1.1 44380 typ host generation 0"
+        val ipv4MappedLoopbackHex = "candidate:4 1 udp 2122202367 ::FFFF:7f00:1 44380 typ host generation 0"
+        val ipv4MappedUnspecified = "candidate:4 1 udp 2122202367 ::ffff:0.0.0.0 44380 typ host generation 0"
+        val ipv4MappedUnspecifiedHex = "candidate:4 1 udp 2122202367 ::ffff:0:0 44380 typ host generation 0"
+        val ipv4MappedLan = "candidate:4 1 udp 2122202367 ::ffff:192.168.1.50 44380 typ host generation 0"
+        val malformedIpv6 = "candidate:4 1 udp 2122202367 1::2::3 44380 typ host generation 0"
         val lanHost = "candidate:5 1 udp 2122260223 192.168.100.107 55390 typ host generation 0"
         val srflx = "candidate:6 1 udp 1686052607 111.240.66.72 65253 typ srflx raddr 192.168.100.107 rport 55390"
 
@@ -231,6 +241,16 @@ class SignalingStateTest {
         assertTrue(ProtocolV2.isDisallowedLoopbackIceCandidate(ipv6Loopback))
         assertTrue(ProtocolV2.isDisallowedLoopbackIceCandidate(ipv4Unspecified))
         assertTrue(ProtocolV2.isDisallowedLoopbackIceCandidate(ipv6Unspecified))
+        assertTrue(ProtocolV2.isDisallowedLoopbackIceCandidate(ipv6ExpandedLoopback))
+        assertTrue(ProtocolV2.isDisallowedLoopbackIceCandidate(ipv6PaddedLoopback))
+        assertTrue(ProtocolV2.isDisallowedLoopbackIceCandidate(ipv6ExpandedUnspecified))
+        assertTrue(ProtocolV2.isDisallowedLoopbackIceCandidate(ipv4MappedLoopback))
+        assertTrue(ProtocolV2.isDisallowedLoopbackIceCandidate(ipv4MappedLoopbackExpanded))
+        assertTrue(ProtocolV2.isDisallowedLoopbackIceCandidate(ipv4MappedLoopbackHex))
+        assertTrue(ProtocolV2.isDisallowedLoopbackIceCandidate(ipv4MappedUnspecified))
+        assertTrue(ProtocolV2.isDisallowedLoopbackIceCandidate(ipv4MappedUnspecifiedHex))
+        assertFalse(ProtocolV2.isDisallowedLoopbackIceCandidate(ipv4MappedLan))
+        assertFalse(ProtocolV2.isDisallowedLoopbackIceCandidate(malformedIpv6))
         assertFalse(ProtocolV2.isDisallowedLoopbackIceCandidate(lanHost))
         assertFalse(ProtocolV2.isDisallowedLoopbackIceCandidate(srflx))
     }

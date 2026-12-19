@@ -160,14 +160,70 @@ object ProtocolV2 {
         return if (parts.size >= 5) parts[4] else ""
     }
 
+    private fun parseIpv6Part(part: String, allowIpv4Tail: Boolean): IntArray? {
+        if (part.isEmpty()) return IntArray(0)
+        val tokens = part.split(':')
+        val groups = ArrayList<Int>(8)
+        for (i in tokens.indices) {
+            val tok = tokens[i]
+            if (tok.isEmpty()) return null
+            if ('.' in tok) {
+                if (!allowIpv4Tail || i != tokens.lastIndex) return null
+                val octets = tok.split('.')
+                if (octets.size != 4) return null
+                val b0 = octets[0].takeIf { it.length in 1..3 && it.all { c -> c in '0'..'9' } }?.toIntOrNull()?.takeIf { it in 0..255 } ?: return null
+                val b1 = octets[1].takeIf { it.length in 1..3 && it.all { c -> c in '0'..'9' } }?.toIntOrNull()?.takeIf { it in 0..255 } ?: return null
+                val b2 = octets[2].takeIf { it.length in 1..3 && it.all { c -> c in '0'..'9' } }?.toIntOrNull()?.takeIf { it in 0..255 } ?: return null
+                val b3 = octets[3].takeIf { it.length in 1..3 && it.all { c -> c in '0'..'9' } }?.toIntOrNull()?.takeIf { it in 0..255 } ?: return null
+                groups.add((b0 shl 8) or b1)
+                groups.add((b2 shl 8) or b3)
+            } else {
+                if (tok.length !in 1..4 || !tok.all { c -> c in '0'..'9' || c in 'a'..'f' }) return null
+                groups.add(tok.toInt(16))
+            }
+        }
+        return groups.toIntArray()
+    }
+
+    private fun expandIpv6Groups(ip: String): IntArray? {
+        val halves = ip.split("::")
+        if (halves.size > 2) return null
+        if (halves.size == 1) {
+            val all = parseIpv6Part(halves[0], allowIpv4Tail = true) ?: return null
+            return if (all.size == 8) all else null
+        }
+        val head = parseIpv6Part(halves[0], allowIpv4Tail = false) ?: return null
+        val tail = parseIpv6Part(halves[1], allowIpv4Tail = true) ?: return null
+        val fillCount = 8 - head.size - tail.size
+        if (fillCount < 1) return null
+        val out = IntArray(8)
+        System.arraycopy(head, 0, out, 0, head.size)
+        System.arraycopy(tail, 0, out, head.size + fillCount, tail.size)
+        return out
+    }
+
     /**
-     * Rejects loopback and unspecified addresses (127.x.x.x, ::1, 0.0.0.0, ::)
+     * Rejects loopback and unspecified addresses (127.x.x.x, ::1, 0.0.0.0, ::,
+     * expanded IPv6 equivalents, and IPv4-mapped IPv6 forms like ::ffff:127.0.0.1)
      * that can never route to a remote peer and can trigger Chrome LNA socket teardown.
      */
     fun isDisallowedLoopbackIceCandidate(candidateSdp: String): Boolean {
         val ip = extractIceCandidateIp(candidateSdp).lowercase()
         if (ip.isEmpty()) return false
-        return ip == "::1" || ip == "::" || ip == "0.0.0.0" || ip.startsWith("127.")
+        if (':' !in ip) {
+            return ip == "0.0.0.0" || ip.startsWith("127.")
+        }
+        val g = expandIpv6Groups(ip) ?: return false
+        val headZero = g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0
+        if (!headZero) return false
+        // Unspecified (::, 0:0:0:0:0:0:0:0) or loopback (::1, 0:0:0:0:0:0:0:1)
+        if (g[5] == 0 && g[6] == 0 && (g[7] == 0 || g[7] == 1)) return true
+        // IPv4-mapped IPv6 (::ffff:0.0.0.0, ::ffff:127.x.x.x, ::ffff:7f00:1, expanded forms)
+        if (g[5] == 0xffff) {
+            if (g[6] == 0 && g[7] == 0) return true
+            if ((g[6] ushr 8) == 127) return true
+        }
+        return false
     }
 
     /**

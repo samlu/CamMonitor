@@ -96,7 +96,22 @@ test("Chrome LNA remote ICE candidate filter drops loopback, CGNAT, and private 
 
   assert.equal(extractCandidateIp(srflx), "111.240.66.72");
   assert.equal(isLoopbackIp("127.0.0.1"), true);
+  assert.equal(isLoopbackIp("0.0.0.0"), true);
   assert.equal(isLoopbackIp("::1"), true);
+  assert.equal(isLoopbackIp("::"), true);
+  assert.equal(isLoopbackIp("0:0:0:0:0:0:0:1"), true);
+  assert.equal(isLoopbackIp("0000:0000:0000:0000:0000:0000:0000:0001"), true);
+  assert.equal(isLoopbackIp("0:0:0:0:0:0:0:0"), true);
+  assert.equal(isLoopbackIp("::0"), true);
+  assert.equal(isLoopbackIp("::0:1"), true);
+  assert.equal(isLoopbackIp("::ffff:127.0.0.1"), true);
+  assert.equal(isLoopbackIp("0:0:0:0:0:ffff:127.0.1.1"), true);
+  assert.equal(isLoopbackIp("::FFFF:7f00:1"), true);
+  assert.equal(isLoopbackIp("::ffff:0.0.0.0"), true);
+  assert.equal(isLoopbackIp("::ffff:0:0"), true);
+  assert.equal(isLoopbackIp("::ffff:192.168.1.50"), false);
+  assert.equal(isLoopbackIp("1::2::3"), false);
+  assert.equal(isLoopbackIp("fe80::1"), false);
   assert.equal(isPrivateLocalIp("192.168.100.107"), true);
   assert.equal(isPrivateLocalIp("111.240.66.72"), false);
 

@@ -7,6 +7,7 @@ import {
   SUPPORTED_LOCALES,
   TRANSLATIONS
 } from "../src/i18n.js";
+import { logger, redactLogTextForExport } from "../src/logger.js";
 import {
   computeRotatedVideoLayout,
   detectAndroidBrowser,
@@ -140,4 +141,20 @@ test("device name detection, sanitization, iOS PWA banner, battery, and relative
   assert.equal(formatRelativeLastConnected(now - 5 * 60_000, now, t), "Connected 5 min ago");
   assert.equal(formatRelativeLastConnected(now - 2 * 3600_000, now, t), "Connected 2 hr ago");
   assert.equal(formatRelativeLastConnected(now - 3 * 86400_000, now, t), "Connected 3 d ago");
+});
+
+test("logger exportText redacts full RFC-4122 UUIDs matching Android AppLogger", () => {
+  const sample =
+    "Received verified v2 [Offer] from 68bef02d-079d-45b9-94e8-60e2115b0500 to 4ed4d40e-adfc-4089-98c7-7a29ab2780fa (sid=86fd05ca147f9ed1)";
+  assert.equal(
+    redactLogTextForExport(sample),
+    "Received verified v2 [Offer] from 68be…0500 to 4ed4…80fa (sid=86fd05ca147f9ed1)"
+  );
+
+  logger.clear();
+  logger.i("Pairing", "Paired v2 camera Cam (68bef02d-079d-45b9-94e8-60e2115b0500)");
+  const exported = logger.exportText();
+  assert.ok(exported.includes("68be…0500"), `Expected redacted UUID in exported log: ${exported}`);
+  assert.equal(exported.includes("68bef02d-079d-45b9-94e8-60e2115b0500"), false);
+  logger.clear();
 });

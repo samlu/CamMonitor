@@ -1,9 +1,15 @@
 import { APP_CONFIG } from "./config.js";
 
 const MAX_ENTRIES = APP_CONFIG.logging.webMemoryEntries;
+const EXPORT_UUID_REGEX =
+  /\b([0-9a-fA-F]{4})[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{8}([0-9a-fA-F]{4})\b/g;
 const startEpochMs = Date.now();
 const entries = [];
 const listeners = new Set();
+
+export function redactLogTextForExport(text) {
+  return String(text).replace(EXPORT_UUID_REGEX, "$1…$2");
+}
 
 function formatClock(tsMs) {
   const d = new Date(tsMs);
@@ -56,6 +62,8 @@ export const logger = {
     return () => listeners.delete(cb);
   },
   exportText() {
-    return entries.map((e) => `[${e.clock} ${e.rel}] [${e.level}] [${e.tag}] ${e.message}`).join("\n");
+    return entries
+      .map((e) => redactLogTextForExport(`[${e.clock} ${e.rel}] [${e.level}] [${e.tag}] ${e.message}`))
+      .join("\n");
   }
 };
