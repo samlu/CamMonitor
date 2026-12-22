@@ -11,7 +11,7 @@
     <string name="notification_text">鏡頭串流正在背景持續運作</string>
     <string name="notification_waiting_for_viewers">等待觀看端連線</string>
     <string name="notification_streaming_live">正在即時串流給觀看端</string>
-    <string name="notification_standby_waiting">鏡頭待命模式（感光元件已暫停以節省電力）。等待觀看端連線...</string>
+    <string name="notification_standby_waiting">鏡頭待命模式（感光元件已暫停以節省電力）。等待觀看端連線…</string>
 
     <!-- Common Actions & Labels -->
     <string name="action_back">返回</string>
@@ -21,29 +21,17 @@
     <string name="action_retry">重試</string>
     <string name="action_exit">退出</string>
     <string name="action_revoke">解除配對</string>
-    <string name="action_connect">連線</string>
     <string name="action_remove_camera">移除鏡頭</string>
     <string name="action_cancel_pairing">取消配對</string>
     <string name="system_logs">系統記錄</string>
     <string name="paired_devices">已配對裝置</string>
     <string name="dialog_camera_name_label">鏡頭名稱</string>
     <string name="dialog_rename_camera_title">重新命名鏡頭</string>
-    <string name="device_id_format">ID: %1$s...</string>
 
     <!-- Home Screen -->
-    <string name="home_no_viewers_paired">尚未配對觀看端（輕觸進行配對）</string>
-    <string name="home_paired_with">已與 %1$s 配對</string>
-    <string name="home_viewers_paired_ready">%1$d 個觀看端已配對（可隨時串流）</string>
     <string name="home_camera_name_prefix">鏡頭名稱：%1$s</string>
-    <string name="home_paired_viewers_count">已配對觀看端 (%1$d/%2$d)</string>
     <string name="home_pair_viewer_button">配對觀看端</string>
-    <string name="home_no_cameras_paired">尚未配對鏡頭（輕觸進行配對）</string>
-    <string name="home_cameras_paired_choose">%1$d 個鏡頭已配對（輕觸以選擇）</string>
-    <string name="home_paired_cameras_count">已配對鏡頭 (%1$d/%2$d)</string>
     <string name="home_pair_camera_button">配對鏡頭</string>
-    <string name="home_pair_another_camera">配對另一個鏡頭 (%1$d/%2$d)</string>
-    <string name="dialog_select_camera_title">選擇要觀看的鏡頭</string>
-    <string name="dialog_choose_camera_stream">請選擇欲觀看的鏡頭串流：</string>
 
     <!-- Operational Home Command Center -->
     <string name="home_hw_charging">%1$d%% ⚡ 充電中</string>
@@ -95,11 +83,11 @@
 
     <!-- Viewer Mode Screen -->
     <string name="camera_default_name">鏡頭</string>
-    <string name="viewer_status_connecting">正在連線至鏡頭...</string>
+    <string name="viewer_status_connecting">正在連線至鏡頭…</string>
     <string name="viewer_status_no_camera">未找到已配對的鏡頭</string>
     <string name="viewer_status_init_failed">初始化失敗</string>
-    <string name="viewer_status_waiting_response">正在等待鏡頭回應...</string>
-    <string name="viewer_status_starting_stream">正在啟動串流...</string>
+    <string name="viewer_status_waiting_response">正在等待鏡頭回應…</string>
+    <string name="viewer_status_starting_stream">正在啟動串流…</string>
     <string name="viewer_status_camera_rejected">鏡頭拒絕連線：%1$s</string>
     <string name="viewer_status_live">720p %1$dfps</string>
     <string name="viewer_status_connection_failed">連線失敗</string>
@@ -111,7 +99,7 @@
     <string name="cd_torch">手電筒</string>
     <string name="cd_fill_screen">填滿螢幕</string>
     <string name="cd_fit_screen">配合螢幕</string>
-    <string name="viewer_ptt_transmitting">傳送中...</string>
+    <string name="viewer_ptt_transmitting">傳送中…</string>
     <string name="viewer_ptt_hold_to_talk">按住對講</string>
     <string name="cd_audio_playback_on">音訊播放開啟</string>
     <string name="cd_audio_playback_off">音訊播放關閉</string>
@@ -121,16 +109,16 @@
     <string name="viewer_local_network_denied_desc">此裝置尚未允許「鄰近裝置」權限。Android 17 以上版本需要允許「鄰近裝置」（存取區域網路）才能透過同一 Wi-Fi 進行 P2P 視訊串流。請開啟應用程式設定允許後再重試。</string>
     <string name="viewer_connecting_to_title">正在連線至 %1$s</string>
     <string name="viewer_usually_connects_in">通常於 ~%1$s 秒內完成連線</string>
-    <string name="viewer_step_network_active">正在連線至網路...</string>
+    <string name="viewer_step_network_active">正在連線至網路…</string>
     <string name="viewer_step_network_done">已連線至網路</string>
-    <string name="viewer_step_camera_active">正在呼叫鏡頭...</string>
-    <string name="viewer_step_camera_waking">正在喚醒鏡頭...</string>
+    <string name="viewer_step_camera_active">正在呼叫鏡頭…</string>
+    <string name="viewer_step_camera_waking">正在喚醒鏡頭…</string>
     <string name="viewer_step_camera_done">鏡頭已回應</string>
     <string name="viewer_step_camera_pending">呼叫鏡頭</string>
-    <string name="viewer_step_link_active">正在建立加密連線...</string>
+    <string name="viewer_step_link_active">正在建立加密連線…</string>
     <string name="viewer_step_link_done">已建立加密連線</string>
     <string name="viewer_step_link_pending">建立加密連線</string>
-    <string name="viewer_step_video_active">正在啟動即時影像...</string>
+    <string name="viewer_step_video_active">正在啟動即時影像…</string>
     <string name="viewer_step_video_done">即時影像已就緒</string>
     <string name="viewer_step_video_pending">啟動即時影像</string>
     <string name="viewer_step_duration_sec">%1$s秒</string>
@@ -159,17 +147,17 @@
     <string name="viewer_pairing_invalid_qr">無效的 CamMonitor QR 碼格式</string>
     <string name="viewer_pairing_version_mismatch">版本不相容。請將兩台裝置都更新至 CamMonitor 2.0 以上版本。</string>
     <string name="viewer_pairing_pubkey_mismatch">安全警告：此鏡頭 ID 已綁定不同的金鑰，請先解除配對後再試。</string>
-    <string name="viewer_pairing_connecting_broker">已辨識出有效 QR 碼，正在連線至訊令伺服器...</string>
-    <string name="viewer_pairing_broker_failed">伺服器連線失敗，正在重試...</string>
-    <string name="viewer_pairing_authenticating">正在與 %1$s 進行驗證...</string>
-    <string name="viewer_pairing_success">配對成功！正在啟動觀看端...</string>
+    <string name="viewer_pairing_connecting_broker">已辨識出有效 QR 碼，正在連線至訊令伺服器…</string>
+    <string name="viewer_pairing_broker_failed">伺服器連線失敗，正在重試…</string>
+    <string name="viewer_pairing_authenticating">正在與 %1$s 進行驗證…</string>
+    <string name="viewer_pairing_success">配對成功！正在啟動觀看端…</string>
     <string name="viewer_pairing_timeout">配對逾時。請重新對準 QR 碼重試。</string>
     <string name="viewer_pairing_limit_reached">已達鏡頭數量上限（最多 %1$d 台鏡頭）。</string>
 
     <!-- Manage Devices Screen -->
     <string name="manage_devices_pair_device">配對裝置</string>
     <string name="manage_devices_empty_prompt">尚未配對任何裝置。\n配對鏡頭以觀看即時串流（最多 8 台），或配對觀看端以分享此鏡頭（最多 8 台）。</string>
-    <string name="manage_devices_paired_info">配對時間：%1$s\nID: %2$s...</string>
+    <string name="manage_devices_paired_info">配對時間：%1$s\nID: %2$s…</string>
     <string name="dialog_revoke_title">解除裝置存取授權？</string>
     <string name="dialog_revoke_message">確定要解除「%1$s」的配對嗎？該裝置將立即失去連線權限。</string>
     <string name="dialog_pair_new_device_title">配對新裝置</string>
@@ -181,8 +169,6 @@
     <!-- Log Viewer Screen -->
     <string name="log_share_title">分享 CamMonitor 記錄</string>
     <string name="log_share_description">分享記錄</string>
-    <string name="log_level_verbose">詳細記錄已開啟（含除錯資訊）</string>
-    <string name="log_level_normal">標準記錄（輕觸開啟詳細記錄）</string>
     <string name="log_level_menu_title">記錄詳細度</string>
     <string name="log_level_debug_title">詳細記錄 (DEBUG)</string>
     <string name="log_level_debug_desc">記錄所有診斷細節與除錯資訊</string>

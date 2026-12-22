@@ -11,7 +11,7 @@
     <string name="notification_text">カメラ配信がバックグラウンドで動作しています</string>
     <string name="notification_waiting_for_viewers">ビューアーの接続を待っています</string>
     <string name="notification_streaming_live">ビューアーにライブ配信中</string>
-    <string name="notification_standby_waiting">カメラは待機中です（省電力のためセンサーを停止中）。ビューアーを待っています...</string>
+    <string name="notification_standby_waiting">カメラは待機中です（省電力のためセンサーを停止中）。ビューアーを待っています…</string>
 
     <!-- Common Actions & Labels -->
     <string name="action_back">戻る</string>
@@ -21,29 +21,17 @@
     <string name="action_retry">再試行</string>
     <string name="action_exit">終了</string>
     <string name="action_revoke">アクセス解除</string>
-    <string name="action_connect">接続</string>
     <string name="action_remove_camera">カメラを削除</string>
     <string name="action_cancel_pairing">ペアリングをキャンセル</string>
     <string name="system_logs">システムログ</string>
     <string name="paired_devices">ペアリング済みのデバイス</string>
     <string name="dialog_camera_name_label">カメラ名</string>
     <string name="dialog_rename_camera_title">カメラの名前を変更</string>
-    <string name="device_id_format">ID: %1$s...</string>
 
     <!-- Home Screen -->
-    <string name="home_no_viewers_paired">ペアリング済みのビューアーはありません（タップしてペアリング）</string>
-    <string name="home_paired_with">%1$s とペアリング済み</string>
-    <string name="home_viewers_paired_ready">%1$d台のビューアーとペアリング済み（配信準備完了）</string>
     <string name="home_camera_name_prefix">カメラ名: %1$s</string>
-    <string name="home_paired_viewers_count">ペアリング済みのビューアー（%1$d/%2$d）</string>
     <string name="home_pair_viewer_button">ビューアーをペアリング</string>
-    <string name="home_no_cameras_paired">ペアリング済みのカメラはありません（タップしてペアリング）</string>
-    <string name="home_cameras_paired_choose">%1$d台のカメラとペアリング済み（タップして選択）</string>
-    <string name="home_paired_cameras_count">ペアリング済みのカメラ（%1$d/%2$d）</string>
     <string name="home_pair_camera_button">カメラをペアリング</string>
-    <string name="home_pair_another_camera">別のカメラをペアリング（%1$d/%2$d）</string>
-    <string name="dialog_select_camera_title">表示するカメラを選択</string>
-    <string name="dialog_choose_camera_stream">表示するカメラの映像を選んでください:</string>
 
     <!-- Operational Home Command Center -->
     <string name="home_hw_charging">%1$d%% ⚡ 充電中</string>
@@ -95,11 +83,11 @@
 
     <!-- Viewer Mode Screen -->
     <string name="camera_default_name">カメラ</string>
-    <string name="viewer_status_connecting">カメラに接続しています...</string>
+    <string name="viewer_status_connecting">カメラに接続しています…</string>
     <string name="viewer_status_no_camera">ペアリング済みのカメラが見つかりません</string>
     <string name="viewer_status_init_failed">初期化に失敗しました</string>
-    <string name="viewer_status_waiting_response">カメラの応答を待っています...</string>
-    <string name="viewer_status_starting_stream">配信を開始しています...</string>
+    <string name="viewer_status_waiting_response">カメラの応答を待っています…</string>
+    <string name="viewer_status_starting_stream">配信を開始しています…</string>
     <string name="viewer_status_camera_rejected">カメラが拒否しました: %1$s</string>
     <string name="viewer_status_live">720p %1$dfps</string>
     <string name="viewer_status_connection_failed">接続に失敗しました</string>
@@ -111,7 +99,7 @@
     <string name="cd_torch">ライト</string>
     <string name="cd_fill_screen">画面いっぱいに表示</string>
     <string name="cd_fit_screen">画面に合わせる</string>
-    <string name="viewer_ptt_transmitting">送話中...</string>
+    <string name="viewer_ptt_transmitting">送話中…</string>
     <string name="viewer_ptt_hold_to_talk">長押しで話す</string>
     <string name="cd_audio_playback_on">音声再生オン</string>
     <string name="cd_audio_playback_off">音声再生オフ</string>
@@ -121,16 +109,16 @@
     <string name="viewer_local_network_denied_desc">このデバイスで「付近のデバイス」権限が拒否されています。Android 17 以降で同じ Wi-Fi 上の P2P 映像配信を行うには「付近のデバイス」権限が必要です。設定を開いて許可してから再試行してください。</string>
     <string name="viewer_connecting_to_title">%1$s に接続中</string>
     <string name="viewer_usually_connects_in">通常は約 %1$s秒で接続します</string>
-    <string name="viewer_step_network_active">ネットワークに接続しています...</string>
+    <string name="viewer_step_network_active">ネットワークに接続しています…</string>
     <string name="viewer_step_network_done">ネットワークに接続しました</string>
-    <string name="viewer_step_camera_active">カメラを呼び出しています...</string>
-    <string name="viewer_step_camera_waking">カメラを起動しています...</string>
+    <string name="viewer_step_camera_active">カメラを呼び出しています…</string>
+    <string name="viewer_step_camera_waking">カメラを起動しています…</string>
     <string name="viewer_step_camera_done">カメラが応答しました</string>
     <string name="viewer_step_camera_pending">カメラを呼び出す</string>
-    <string name="viewer_step_link_active">安全な接続を確立しています...</string>
+    <string name="viewer_step_link_active">安全な接続を確立しています…</string>
     <string name="viewer_step_link_done">安全な接続を確立しました</string>
     <string name="viewer_step_link_pending">安全な接続を確立する</string>
-    <string name="viewer_step_video_active">ライブ映像を開始しています...</string>
+    <string name="viewer_step_video_active">ライブ映像を開始しています…</string>
     <string name="viewer_step_video_done">ライブ映像の準備ができました</string>
     <string name="viewer_step_video_pending">ライブ映像を開始する</string>
     <string name="viewer_step_duration_sec">%1$s秒</string>
@@ -159,17 +147,17 @@
     <string name="viewer_pairing_invalid_qr">CamMonitor の QR コードの形式が正しくありません</string>
     <string name="viewer_pairing_version_mismatch">バージョンに互換性がありません。両方の端末を CamMonitor 2.0 以降にアップデートしてください。</string>
     <string name="viewer_pairing_pubkey_mismatch">セキュリティ警告: このカメラ ID は別の鍵と紐付けられています。先に解除してください。</string>
-    <string name="viewer_pairing_connecting_broker">有効な QR コードを検出しました。シグナリングブローカーに接続しています...</string>
-    <string name="viewer_pairing_broker_failed">ブローカーへの接続に失敗しました。再試行しています...</string>
-    <string name="viewer_pairing_authenticating">%1$s と認証しています...</string>
-    <string name="viewer_pairing_success">ペアリングに成功しました！ビューアーを開始しています...</string>
+    <string name="viewer_pairing_connecting_broker">有効な QR コードを検出しました。シグナリングブローカーに接続しています…</string>
+    <string name="viewer_pairing_broker_failed">ブローカーへの接続に失敗しました。再試行しています…</string>
+    <string name="viewer_pairing_authenticating">%1$s と認証しています…</string>
+    <string name="viewer_pairing_success">ペアリングに成功しました！ビューアーを開始しています…</string>
     <string name="viewer_pairing_timeout">ペアリングがタイムアウトしました。もう一度 QR コードを枠内に合わせて再試行してください。</string>
     <string name="viewer_pairing_limit_reached">カメラの上限数（%1$d台）に達しました。</string>
 
     <!-- Manage Devices Screen -->
     <string name="manage_devices_pair_device">デバイスをペアリング</string>
     <string name="manage_devices_empty_prompt">ペアリング済みのデバイスはまだありません。\nカメラをペアリングすると映像を表示でき（最大 8台）、ビューアーをペアリングするとこのカメラを共有できます（最大 8台）。</string>
-    <string name="manage_devices_paired_info">%1$s にペアリング\nID: %2$s...</string>
+    <string name="manage_devices_paired_info">%1$s にペアリング\nID: %2$s…</string>
     <string name="dialog_revoke_title">デバイスのアクセスを解除しますか？</string>
     <string name="dialog_revoke_message">「%1$s」のアクセスを解除してもよろしいですか？このデバイスはすぐに接続できなくなります。</string>
     <string name="dialog_pair_new_device_title">新しいデバイスをペアリング</string>
@@ -181,8 +169,6 @@
     <!-- Log Viewer Screen -->
     <string name="log_share_title">CamMonitor のログを共有</string>
     <string name="log_share_description">ログを共有</string>
-    <string name="log_level_verbose">詳細ログが有効です（デバッグ情報を含む）</string>
-    <string name="log_level_normal">標準ログ（タップで詳細ログ）</string>
     <string name="log_level_menu_title">ログの詳細度</string>
     <string name="log_level_debug_title">詳細ログ (DEBUG)</string>
     <string name="log_level_debug_desc">すべての診断情報とデバッグトレースを記録</string>

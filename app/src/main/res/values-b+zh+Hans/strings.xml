@@ -21,29 +21,17 @@
     <string name="action_retry">重试</string>
     <string name="action_exit">退出</string>
     <string name="action_revoke">解除配对</string>
-    <string name="action_connect">连接</string>
     <string name="action_remove_camera">移除镜头</string>
     <string name="action_cancel_pairing">取消配对</string>
     <string name="system_logs">系统日志</string>
     <string name="paired_devices">已配对设备</string>
     <string name="dialog_camera_name_label">镜头名称</string>
     <string name="dialog_rename_camera_title">重命名镜头</string>
-    <string name="device_id_format">ID: %1$s...</string>
 
     <!-- Home Screen -->
-    <string name="home_no_viewers_paired">尚未配对观看端（轻触进行配对）</string>
-    <string name="home_paired_with">已与 %1$s 配对</string>
-    <string name="home_viewers_paired_ready">%1$d 个观看端已配对（可随时串流）</string>
     <string name="home_camera_name_prefix">镜头名称：%1$s</string>
-    <string name="home_paired_viewers_count">已配对观看端 (%1$d/%2$d)</string>
     <string name="home_pair_viewer_button">配对观看端</string>
-    <string name="home_no_cameras_paired">尚未配对镜头（轻触进行配对）</string>
-    <string name="home_cameras_paired_choose">%1$d 个镜头已配对（轻触以选择）</string>
-    <string name="home_paired_cameras_count">已配对镜头 (%1$d/%2$d)</string>
     <string name="home_pair_camera_button">配对镜头</string>
-    <string name="home_pair_another_camera">配对另一个镜头 (%1$d/%2$d)</string>
-    <string name="dialog_select_camera_title">选择要观看的镜头</string>
-    <string name="dialog_choose_camera_stream">请选择要观看的镜头串流：</string>
 
     <!-- Operational Home Command Center -->
     <string name="home_hw_charging">%1$d%% ⚡ 充电中</string>
@@ -169,7 +157,7 @@
     <!-- Manage Devices Screen -->
     <string name="manage_devices_pair_device">配对设备</string>
     <string name="manage_devices_empty_prompt">尚未配对任何设备。\n配对镜头以观看实时串流（最多 8 台），或配对观看端以分享此镜头（最多 8 台）。</string>
-    <string name="manage_devices_paired_info">配对时间：%1$s\nID: %2$s...</string>
+    <string name="manage_devices_paired_info">配对时间：%1$s\nID: %2$s…</string>
     <string name="dialog_revoke_title">解除设备访问授权？</string>
     <string name="dialog_revoke_message">确定要解除「%1$s」的配对吗？该设备将立即失去连接权限。</string>
     <string name="dialog_pair_new_device_title">配对新设备</string>
@@ -181,8 +169,6 @@
     <!-- Log Viewer Screen -->
     <string name="log_share_title">分享 CamMonitor 日志</string>
     <string name="log_share_description">分享日志</string>
-    <string name="log_level_verbose">详细日志已开启（含调试信息）</string>
-    <string name="log_level_normal">标准日志（轻触开启详细日志）</string>
     <string name="log_level_menu_title">日志详细度</string>
     <string name="log_level_debug_title">详细日志 (DEBUG)</string>
     <string name="log_level_debug_desc">记录所有诊断细节与调试信息</string>

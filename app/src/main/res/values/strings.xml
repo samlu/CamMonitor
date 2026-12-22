@@ -11,7 +11,7 @@
     <string name="notification_text">Camera stream is active in the background</string>
     <string name="notification_waiting_for_viewers">Waiting for viewers to connect</string>
     <string name="notification_streaming_live">Streaming live to viewer</string>
-    <string name="notification_standby_waiting">Camera in standby (sensor paused to save power). Waiting for viewers...</string>
+    <string name="notification_standby_waiting">Camera in standby (sensor paused to save power). Waiting for viewers…</string>
 
     <!-- Common Actions & Labels -->
     <string name="action_back">Back</string>
@@ -21,29 +21,17 @@
     <string name="action_retry">Retry</string>
     <string name="action_exit">Exit</string>
     <string name="action_revoke">Revoke</string>
-    <string name="action_connect">Connect</string>
     <string name="action_remove_camera">Remove Camera</string>
     <string name="action_cancel_pairing">Cancel Pairing</string>
     <string name="system_logs">System Logs</string>
     <string name="paired_devices">Paired Devices</string>
     <string name="dialog_camera_name_label">Camera Name</string>
     <string name="dialog_rename_camera_title">Rename Camera</string>
-    <string name="device_id_format">ID: %1$s...</string>
 
     <!-- Home Screen -->
-    <string name="home_no_viewers_paired">No viewers paired (tap to pair)</string>
-    <string name="home_paired_with">Paired with %1$s</string>
-    <string name="home_viewers_paired_ready">%1$d viewers paired (broadcasting ready)</string>
     <string name="home_camera_name_prefix">Camera Name: %1$s</string>
-    <string name="home_paired_viewers_count">Paired Viewers (%1$d/%2$d)</string>
     <string name="home_pair_viewer_button">Pair Viewer</string>
-    <string name="home_no_cameras_paired">No paired camera (tap to pair)</string>
-    <string name="home_cameras_paired_choose">%1$d cameras paired (tap to choose)</string>
-    <string name="home_paired_cameras_count">Paired Cameras (%1$d/%2$d)</string>
     <string name="home_pair_camera_button">Pair Camera</string>
-    <string name="home_pair_another_camera">Pair Another Camera (%1$d/%2$d)</string>
-    <string name="dialog_select_camera_title">Select Camera to View</string>
-    <string name="dialog_choose_camera_stream">Choose which camera stream to view:</string>
 
     <!-- Operational Home Command Center -->
     <string name="home_hw_charging">%1$d%% ⚡ Charging</string>
@@ -95,11 +83,11 @@
 
     <!-- Viewer Mode Screen -->
     <string name="camera_default_name">Camera</string>
-    <string name="viewer_status_connecting">Connecting to camera...</string>
+    <string name="viewer_status_connecting">Connecting to camera…</string>
     <string name="viewer_status_no_camera">No paired camera found</string>
     <string name="viewer_status_init_failed">Initialization Failed</string>
-    <string name="viewer_status_waiting_response">Waiting for camera to respond...</string>
-    <string name="viewer_status_starting_stream">Starting stream...</string>
+    <string name="viewer_status_waiting_response">Waiting for camera to respond…</string>
+    <string name="viewer_status_starting_stream">Starting stream…</string>
     <string name="viewer_status_camera_rejected">Camera Rejected: %1$s</string>
     <string name="viewer_status_live">720p %1$dfps</string>
     <string name="viewer_status_connection_failed">Connection Failed</string>
@@ -111,7 +99,7 @@
     <string name="cd_torch">Torch</string>
     <string name="cd_fill_screen">Fill Screen</string>
     <string name="cd_fit_screen">Fit to Screen</string>
-    <string name="viewer_ptt_transmitting">Transmitting...</string>
+    <string name="viewer_ptt_transmitting">Transmitting…</string>
     <string name="viewer_ptt_hold_to_talk">Hold to Talk</string>
     <string name="cd_audio_playback_on">Audio Playback On</string>
     <string name="cd_audio_playback_off">Audio Playback Off</string>
@@ -121,16 +109,16 @@
     <string name="viewer_local_network_denied_desc">Nearby devices permission is disabled on this device. Android 17 requires Nearby devices access to stream directly over the same Wi-Fi network. Open Settings to enable it and retry.</string>
     <string name="viewer_connecting_to_title">Connecting to %1$s</string>
     <string name="viewer_usually_connects_in">Usually connects in ~%1$ss</string>
-    <string name="viewer_step_network_active">Connecting to network...</string>
+    <string name="viewer_step_network_active">Connecting to network…</string>
     <string name="viewer_step_network_done">Connected to network</string>
-    <string name="viewer_step_camera_active">Reaching camera...</string>
-    <string name="viewer_step_camera_waking">Waking up camera...</string>
+    <string name="viewer_step_camera_active">Reaching camera…</string>
+    <string name="viewer_step_camera_waking">Waking up camera…</string>
     <string name="viewer_step_camera_done">Camera responded</string>
     <string name="viewer_step_camera_pending">Reach camera</string>
-    <string name="viewer_step_link_active">Establishing secure link...</string>
+    <string name="viewer_step_link_active">Establishing secure link…</string>
     <string name="viewer_step_link_done">Secure link established</string>
     <string name="viewer_step_link_pending">Establish secure link</string>
-    <string name="viewer_step_video_active">Starting live video...</string>
+    <string name="viewer_step_video_active">Starting live video…</string>
     <string name="viewer_step_video_done">Live video ready</string>
     <string name="viewer_step_video_pending">Start live video</string>
     <string name="viewer_step_duration_sec">%1$ss</string>
@@ -159,17 +147,17 @@
     <string name="viewer_pairing_invalid_qr">Invalid CamMonitor QR code format</string>
     <string name="viewer_pairing_version_mismatch">Incompatible version. Please update both devices to CamMonitor 2.0+.</string>
     <string name="viewer_pairing_pubkey_mismatch">Security alert: This camera ID is already paired with a different key. Unpair it first.</string>
-    <string name="viewer_pairing_connecting_broker">Valid QR detected. Connecting to signaling broker...</string>
-    <string name="viewer_pairing_broker_failed">Broker connection failed. Retrying...</string>
-    <string name="viewer_pairing_authenticating">Authenticating with %1$s...</string>
-    <string name="viewer_pairing_success">Pairing successful! Starting viewer...</string>
+    <string name="viewer_pairing_connecting_broker">Valid QR detected. Connecting to signaling broker…</string>
+    <string name="viewer_pairing_broker_failed">Broker connection failed. Retrying…</string>
+    <string name="viewer_pairing_authenticating">Authenticating with %1$s…</string>
+    <string name="viewer_pairing_success">Pairing successful! Starting viewer…</string>
     <string name="viewer_pairing_timeout">Pairing timed out. Align QR code again to retry.</string>
     <string name="viewer_pairing_limit_reached">Maximum camera limit reached (%1$d cameras).</string>
 
     <!-- Manage Devices Screen -->
     <string name="manage_devices_pair_device">Pair Device</string>
     <string name="manage_devices_empty_prompt">No paired devices yet.\nPair a camera to view streams (up to 8) or pair a viewer to share this camera (up to 8).</string>
-    <string name="manage_devices_paired_info">Paired on %1$s\nID: %2$s...</string>
+    <string name="manage_devices_paired_info">Paired on %1$s\nID: %2$s…</string>
     <string name="dialog_revoke_title">Revoke Device Access?</string>
     <string name="dialog_revoke_message">Are you sure you want to revoke \'%1$s\'? It will immediately lose connection access.</string>
     <string name="dialog_pair_new_device_title">Pair New Device</string>
@@ -181,8 +169,6 @@
     <!-- Log Viewer Screen -->
     <string name="log_share_title">Share CamMonitor Logs</string>
     <string name="log_share_description">Share Logs</string>
-    <string name="log_level_verbose">Verbose logging is on (includes debug)</string>
-    <string name="log_level_normal">Standard logging (tap for verbose)</string>
     <string name="log_level_menu_title">Log Verbosity</string>
     <string name="log_level_debug_title">Verbose (DEBUG)</string>
     <string name="log_level_debug_desc">Captures all diagnostic information and debug traces</string>
