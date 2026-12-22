@@ -296,20 +296,22 @@ fun CameraPairingScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val shareSubject = stringResource(R.string.camera_pairing_share_subject, cameraName)
+                val shareChooserTitle = stringResource(R.string.camera_pairing_share_chooser_title)
                 FilledTonalButton(
                     onClick = {
                         val sendIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
                             putExtra(
                                 Intent.EXTRA_SUBJECT,
-                                context.getString(R.string.camera_pairing_share_subject, cameraName)
+                                shareSubject
                             )
                             putExtra(Intent.EXTRA_TEXT, pairingUrl)
                         }
                         context.startActivity(
                             Intent.createChooser(
                                 sendIntent,
-                                context.getString(R.string.camera_pairing_share_chooser_title)
+                                shareChooserTitle
                             )
                         )
                     }

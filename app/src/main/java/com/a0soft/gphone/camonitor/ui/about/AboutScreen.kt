@@ -368,18 +368,20 @@ fun AboutScreen(
                             Text(stringResource(R.string.about_web_viewer_open))
                         }
 
+                        val webViewerShareSubject = stringResource(R.string.about_web_viewer_title)
+                        val webViewerShareChooserTitle = stringResource(R.string.about_web_viewer_share)
                         OutlinedIconButton(
                             onClick = {
                                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.about_web_viewer_title))
+                                    putExtra(Intent.EXTRA_SUBJECT, webViewerShareSubject)
                                     putExtra(Intent.EXTRA_TEXT, webViewerUrl)
                                 }
                                 try {
                                     context.startActivity(
                                         Intent.createChooser(
                                             sendIntent,
-                                            context.getString(R.string.about_web_viewer_share)
+                                            webViewerShareChooserTitle
                                         )
                                     )
                                 } catch (e: Exception) {
@@ -389,7 +391,7 @@ fun AboutScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Share,
-                                contentDescription = stringResource(R.string.about_web_viewer_share),
+                                contentDescription = webViewerShareChooserTitle,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
