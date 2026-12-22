@@ -1,4 +1,4 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">CamMonitor</string>
     <string name="start_camera_mode">Start Camera Mode</string>
     <string name="start_viewer_mode">Start Viewer Mode</string>
@@ -51,7 +51,7 @@
     <string name="home_section_monitored_cameras">MONITORED CAMERAS (%1$d/%2$d)</string>
     <string name="home_broadcaster_stealth_btn">Stealth (Black)</string>
     <string name="home_broadcaster_start_btn">Start Camera</string>
-    <string name="home_broadcaster_viewers_authorized">%1$d/%2$d Viewers Authorized</string>
+    <string name="home_broadcaster_viewers_authorized" tools:ignore="PluralsCandidate">%1$d/%2$d Viewers Authorized</string>
     <string name="home_broadcaster_no_viewers">No viewers paired yet</string>
     <string name="home_tile_connect_btn">Connect</string>
     <string name="home_tile_never_connected">Not connected yet</string>
@@ -69,8 +69,8 @@
 
     <!-- Camera Mode Screen -->
     <string name="camera_live_badge">720p %1$dfps</string>
-    <string name="camera_viewers_count">%1$d/%2$d Active</string>
-    <string name="camera_paired_viewers_count">%1$d/%2$d Paired</string>
+    <string name="camera_viewers_count" tools:ignore="PluralsCandidate">%1$d/%2$d Active</string>
+    <string name="camera_paired_viewers_count" tools:ignore="PluralsCandidate">%1$d/%2$d Paired</string>
     <string name="camera_viewers_count_short">%1$d/%2$d</string>
     <string name="cd_active_viewers">Active Viewers</string>
     <string name="cd_paired_viewers">Paired Viewers</string>
@@ -132,7 +132,7 @@
     <string name="camera_pairing_broadcasting_as">Broadcasting as: %1$s</string>
     <string name="cd_pairing_qr_code">Pairing QR Code</string>
     <string name="camera_pairing_otp_expires">OTP expires in %1$02d:%2$02d</string>
-    <string name="camera_pairing_slot_available">Slot %1$d of %2$d Available</string>
+    <string name="camera_pairing_slot_available" tools:ignore="PluralsCandidate">Slot %1$d of %2$d Available</string>
     <string name="camera_pairing_instructions">Scan with CamMonitor on Android, or scan with your iPhone Camera to open the Web Viewer.</string>
     <string name="camera_pairing_share_link">Share Link</string>
     <string name="camera_pairing_copy_link">Copy Link</string>
@@ -152,7 +152,7 @@
     <string name="viewer_pairing_authenticating">Authenticating with %1$s…</string>
     <string name="viewer_pairing_success">Pairing successful! Starting viewer…</string>
     <string name="viewer_pairing_timeout">Pairing timed out. Align QR code again to retry.</string>
-    <string name="viewer_pairing_limit_reached">Maximum camera limit reached (%1$d cameras).</string>
+    <string name="viewer_pairing_limit_reached" tools:ignore="PluralsCandidate">Maximum camera limit reached (%1$d cameras).</string>
 
     <!-- Manage Devices Screen -->
     <string name="manage_devices_pair_device">Pair Device</string>
