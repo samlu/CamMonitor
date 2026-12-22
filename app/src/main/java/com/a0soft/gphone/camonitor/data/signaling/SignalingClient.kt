@@ -578,11 +578,11 @@ class MqttSignalingClient(
 
             if (toUnsubscribe.isNotEmpty()) {
                 try {
-                    val builder = Mqtt3Unsubscribe.builder().topicFilter(toUnsubscribe.first())
-                    for (i in 1 until toUnsubscribe.size) {
-                        builder.addTopicFilter(toUnsubscribe[i])
-                    }
-                    val unsub = builder.build()
+                    val unsub = toUnsubscribe.drop(1)
+                        .fold(Mqtt3Unsubscribe.builder().topicFilter(toUnsubscribe.first())) { acc, topic ->
+                            acc.addTopicFilter(topic)
+                        }
+                        .build()
                     withTimeoutOrNull(4_000L) {
                         suspendCancellableCoroutine<Unit> { cont ->
                             client.unsubscribe(unsub).whenComplete { _, _ ->

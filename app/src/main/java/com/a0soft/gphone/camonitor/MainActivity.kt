@@ -1,6 +1,7 @@
 package com.a0soft.gphone.camonitor
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -182,12 +183,14 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val API_LEVEL_LOCAL_NETWORK_PROTECTION = 37
+        @SuppressLint("InlinedApi")
         const val PERMISSION_ACCESS_LOCAL_NETWORK = Manifest.permission.ACCESS_LOCAL_NETWORK
 
         /**
          * Permissions required for Camera Mode, Camera Pairing, and startup checks.
          * On Android 17 (API 37+), ACCESS_LOCAL_NETWORK is required for same-LAN WebRTC ICE.
          */
+        @SuppressLint("InlinedApi")
         fun requiredCameraPermissions(sdkInt: Int): List<String> {
             val permissions = mutableListOf(
                 Manifest.permission.CAMERA,

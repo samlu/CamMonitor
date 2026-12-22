@@ -1,5 +1,6 @@
 package com.a0soft.gphone.camonitor.ui.common
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.LocaleManager
 import android.content.Context
@@ -127,6 +128,8 @@ object LocaleHelper {
         applyLocaleToResources(context, locale)
     }
 
+    // Direct APK distribution includes all locales; Play Core split-language download is unused.
+    @SuppressLint("AppBundleLocaleChanges")
     fun getLocalizedContext(context: Context): Context {
         val locale = getTargetLocale(context)
         Locale.setDefault(locale)
@@ -136,6 +139,7 @@ object LocaleHelper {
         return context.createConfigurationContext(config)
     }
 
+    @SuppressLint("AppBundleLocaleChanges")
     fun applyLocaleToResources(context: Context, locale: Locale) {
         Locale.setDefault(locale)
         val res = context.resources
