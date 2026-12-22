@@ -317,7 +317,11 @@ fun computeAndValidateVersionCode(version: String): Int {
 
 android {
     namespace = "com.a0soft.gphone.camonitor"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "com.a0soft.gphone.camonitor"
