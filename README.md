@@ -5,7 +5,7 @@
 
 ![CamMonitor Promo Banner](cammonitor_promo.jpg)
 
-CamMonitor turns your spare Android phone into a private, zero-account home security camera. Connect two Android devices directly using peer-to-peer (P2P) encryption over Wi-Fi or cellular networks without cloud subscriptions, login accounts, or third-party servers storing your video.
+That spare Android phone in your drawer can be a home security camera — no account, no monthly fee, and no cloud storing your video. Connect two Android devices directly using peer-to-peer (P2P) encryption over Wi-Fi or cellular networks without cloud subscriptions, login accounts, or third-party servers storing your video.
 
 ---
 
