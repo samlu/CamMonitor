@@ -6,11 +6,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,6 +25,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -48,6 +52,7 @@ import com.a0soft.gphone.camonitor.ui.home.broadcasterLaunchRoute
 import com.a0soft.gphone.camonitor.ui.log.LogViewerScreen
 import com.a0soft.gphone.camonitor.ui.pairing.CameraPairingScreen
 import com.a0soft.gphone.camonitor.ui.pairing.ViewerPairingScreen
+import com.a0soft.gphone.camonitor.ui.settings.SettingsRoute
 import com.a0soft.gphone.camonitor.ui.theme.CamMonitorTheme
 import com.a0soft.gphone.camonitor.ui.viewer.ViewerModeScreen
 import kotlinx.coroutines.launch
@@ -59,6 +64,7 @@ enum class AppScreen {
     VIEWER_PAIRING,
     VIEWER_MODE,
     MANAGE_DEVICES,
+    SETTINGS,
     LOGS,
     ABOUT
 }
@@ -104,7 +110,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         currentLanguageTag = LocaleHelper.getCurrentLanguageTag(this)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
 
         checkStartupPermissions()
 
@@ -182,6 +191,30 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        /**
+         * Stable R8-safe serialization keys for screens whose UI state is safe to restore
+         * across Activity recreation (e.g. locale switch on Settings). Transient live-session
+         * screens are intentionally omitted.
+         */
+        private val RESTORABLE_SCREEN_KEYS = mapOf(
+            AppScreen.HOME to "home",
+            AppScreen.MANAGE_DEVICES to "manage_devices",
+            AppScreen.SETTINGS to "settings",
+            AppScreen.LOGS to "logs",
+            AppScreen.ABOUT to "about"
+        )
+        private val KEY_TO_RESTORABLE_SCREEN =
+            RESTORABLE_SCREEN_KEYS.entries.associate { (screen, key) -> key to screen }
+
+        fun saveSafeBackStack(stack: List<AppScreen>): List<String> =
+            stack.mapNotNull { RESTORABLE_SCREEN_KEYS[it] }
+
+        fun restoreSafeBackStack(savedKeys: List<String>): List<AppScreen> {
+            val restored = savedKeys.mapNotNull { KEY_TO_RESTORABLE_SCREEN[it] }
+            if (restored.isEmpty()) return listOf(AppScreen.HOME)
+            return if (restored.first() == AppScreen.HOME) restored else listOf(AppScreen.HOME) + restored
+        }
+
         const val API_LEVEL_LOCAL_NETWORK_PROTECTION = 37
         @SuppressLint("InlinedApi")
         const val PERMISSION_ACCESS_LOCAL_NETWORK = Manifest.permission.ACCESS_LOCAL_NETWORK
@@ -289,7 +322,12 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun CamMonitorAppContent() {
-        val backStack = remember { mutableStateListOf(AppScreen.HOME) }
+        val backStack = rememberSaveable(
+            saver = listSaver(
+                save = { stack -> saveSafeBackStack(stack) },
+                restore = { keys -> restoreSafeBackStack(keys).toMutableStateList() }
+            )
+        ) { mutableStateListOf(AppScreen.HOME) }
         val currentScreen = backStack.lastOrNull() ?: AppScreen.HOME
         val securityRepo = remember { CamMonitorApp.instance.securityRepository }
         var selectedCameraDeviceId by remember { mutableStateOf<String?>(null) }
@@ -380,8 +418,7 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onOpenPairedDevices = { navigateTo(AppScreen.MANAGE_DEVICES) },
-                    onOpenLogs = { navigateTo(AppScreen.LOGS) },
-                    onOpenAbout = { navigateTo(AppScreen.ABOUT) }
+                    onOpenSettings = { navigateTo(AppScreen.SETTINGS) }
                 )
             }
             AppScreen.CAMERA_PAIRING -> {
@@ -432,6 +469,13 @@ class MainActivity : ComponentActivity() {
                             navigateTo(AppScreen.VIEWER_PAIRING)
                         }
                     },
+                    onBack = { navigateBack() }
+                )
+            }
+            AppScreen.SETTINGS -> {
+                SettingsRoute(
+                    onOpenLogs = { navigateTo(AppScreen.LOGS) },
+                    onOpenAbout = { navigateTo(AppScreen.ABOUT) },
                     onBack = { navigateBack() }
                 )
             }

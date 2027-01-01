@@ -121,3 +121,18 @@ export function formatBatteryBadge(pct, charging) {
   }
   return charging ? `${Math.round(pct)}%⚡` : `${Math.round(pct)}%`;
 }
+
+export const LANGUAGE_OPTIONS = Object.freeze([
+  { value: "auto", labelKey: "home_lang_auto" },
+  { value: "en", label: "English" },
+  { value: "zh-Hant", label: "繁體中文" },
+  { value: "zh-Hans", label: "简体中文" },
+  { value: "ja", label: "日本語" }
+]);
+
+export function getLanguageOptionLabel(pref, t) {
+  const normalized = pref || "auto";
+  const match = LANGUAGE_OPTIONS.find((opt) => opt.value === normalized);
+  if (!match) return t("home_lang_auto");
+  return match.labelKey ? t(match.labelKey) : match.label;
+}

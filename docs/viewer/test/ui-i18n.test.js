@@ -15,6 +15,8 @@ import {
   detectIosSafariBanner,
   formatBatteryBadge,
   formatRelativeLastConnected,
+  getLanguageOptionLabel,
+  LANGUAGE_OPTIONS,
   sanitizeDeviceName
 } from "../src/ui.js";
 
@@ -157,4 +159,18 @@ test("logger exportText redacts full RFC-4122 UUIDs matching Android AppLogger",
   assert.ok(exported.includes("68be…0500"), `Expected redacted UUID in exported log: ${exported}`);
   assert.equal(exported.includes("68bef02d-079d-45b9-94e8-60e2115b0500"), false);
   logger.clear();
+});
+
+test("settings language options resolve localized Auto and fixed native names", () => {
+  const en = createTranslator("en");
+  const ja = createTranslator("ja");
+  assert.equal(LANGUAGE_OPTIONS.length, 5);
+  assert.equal(getLanguageOptionLabel("auto", en), "Auto");
+  assert.equal(getLanguageOptionLabel("", en), "Auto");
+  assert.equal(getLanguageOptionLabel("auto", ja), "自動");
+  assert.equal(getLanguageOptionLabel("en", ja), "English");
+  assert.equal(getLanguageOptionLabel("zh-Hant", en), "繁體中文");
+  assert.equal(getLanguageOptionLabel("zh-Hans", en), "简体中文");
+  assert.equal(getLanguageOptionLabel("ja", en), "日本語");
+  assert.equal(getLanguageOptionLabel("unknown", en), "Auto");
 });

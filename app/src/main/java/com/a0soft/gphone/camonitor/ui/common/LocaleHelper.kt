@@ -40,6 +40,23 @@ object LocaleHelper {
         }
     }
 
+    /**
+     * Normalizes a persisted or system-reported BCP-47 tag into one of the app's
+     * canonical language constants (`""`, `"en"`, `"zh-CN"`, `"zh-TW"`, `"ja"`),
+     * preserving unrecognized tags as-is.
+     */
+    fun normalizeLanguageTag(tag: String): String {
+        val trimmed = tag.trim()
+        if (trimmed.isEmpty()) return LANGUAGE_FOLLOW_SYSTEM
+        val lower = trimmed.lowercase()
+        return when {
+            lower == "zh" || lower.startsWith("zh-") -> normalizeChineseTag(trimmed)
+            lower == "en" || lower.startsWith("en-") -> LANGUAGE_EN
+            lower == "ja" || lower.startsWith("ja-") -> LANGUAGE_JA
+            else -> trimmed
+        }
+    }
+
     private const val PREFS_NAME = "cammonitor_locale_prefs"
     private const val KEY_APP_LANGUAGE = "key_app_language"
 
@@ -67,22 +84,13 @@ object LocaleHelper {
                 val localeManager = context.getSystemService(LocaleManager::class.java)
                 val appLocales = localeManager.applicationLocales
                 if (!appLocales.isEmpty) {
-                    val primary = appLocales[0]
-                    val tag = primary.toLanguageTag()
-                    return if (tag.startsWith("zh", ignoreCase = true)) {
-                        normalizeChineseTag(tag)
-                    } else if (tag.startsWith("en", ignoreCase = true)) {
-                        LANGUAGE_EN
-                    } else if (tag.startsWith("ja", ignoreCase = true)) {
-                        LANGUAGE_JA
-                    } else {
-                        tag
-                    }
+                    return normalizeLanguageTag(appLocales[0].toLanguageTag())
                 }
             } catch (_: Exception) {}
         }
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getString(KEY_APP_LANGUAGE, LANGUAGE_FOLLOW_SYSTEM) ?: LANGUAGE_FOLLOW_SYSTEM
+        val saved = prefs.getString(KEY_APP_LANGUAGE, LANGUAGE_FOLLOW_SYSTEM) ?: LANGUAGE_FOLLOW_SYSTEM
+        return normalizeLanguageTag(saved)
     }
 
     fun setLanguage(context: Context, languageTag: String) {

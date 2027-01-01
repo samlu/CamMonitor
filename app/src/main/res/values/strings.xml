@@ -177,6 +177,12 @@
     <string name="log_clear_description">Clear Logs</string>
     <string name="log_filter_all">ALL</string>
 
+    <!-- Settings Screen -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_section_general">General</string>
+    <string name="settings_section_about">About</string>
+    <string name="settings_logs_desc">View or share diagnostic logs for troubleshooting</string>
+
     <!-- Language Picker -->
     <string name="language_picker_title">App Language</string>
     <string name="language_simplified_chinese">简体中文</string>
@@ -185,7 +191,6 @@
     <string name="language_traditional_chinese">繁體中文 (台灣)</string>
     <string name="language_japanese">日本語</string>
     <string name="language_open_system_settings">System Language Settings</string>
-    <string name="cd_language_settings">Change Language</string>
 
     <!-- Camera Low-Light / Night Mode -->
     <string name="camera_night_mode_active">Night</string>

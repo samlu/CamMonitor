@@ -1,4 +1,4 @@
-const CACHE_NAME = "cammonitor-viewer-v12";
+const CACHE_NAME = "cammonitor-viewer-v13";
 const APP_SHELL_URLS = [
   "./",
   "./index.html",

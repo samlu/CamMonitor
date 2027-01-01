@@ -28,14 +28,12 @@
         </div>
       </div>
       <div class="header-actions">
-        <select id="lang-select" class="icon-pill" aria-label="Language">
-          <option value="auto">Auto</option>
-          <option value="en">English</option>
-          <option value="zh-Hant">繁體中文</option>
-          <option value="zh-Hans">简体中文</option>
-          <option value="ja">日本語</option>
-        </select>
-        <button id="open-logs-btn" class="icon-pill" type="button" data-i18n="home_logs_btn">Logs</button>
+        <button id="open-settings-btn" class="icon-btn" type="button" aria-label="Settings" title="Settings">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.41 1.09H21a2 2 0 1 1 0 4h-.09c-.64.07-1.15.49-1.51 1.09z"></path>
+          </svg>
+        </button>
       </div>
     </header>
 
@@ -66,6 +64,51 @@
       <div id="empty-state" class="empty-card hidden">
         <strong data-i18n="home_empty_title">No Paired Cameras</strong>
         <span class="muted" data-i18n="home_empty_desc">Tap + Pair Camera to scan a camera's QR code or paste a pairing link.</span>
+      </div>
+    </main>
+  </div>
+
+  <!-- Settings View -->
+  <div id="settings-view" class="settings-screen hidden">
+    <header class="app-header settings-header">
+      <div class="settings-header-left">
+        <button id="settings-back-btn" class="icon-btn" type="button" aria-label="Back" title="Back">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M19 12H5"></path>
+            <path d="M12 19l-7-7 7-7"></path>
+          </svg>
+        </button>
+        <h1 class="settings-header-title" data-i18n="settings_title">Settings</h1>
+      </div>
+    </header>
+
+    <main class="settings-main">
+      <div class="settings-section-title" data-i18n="settings_section_general">General</div>
+      <div class="settings-group">
+        <button id="settings-language-btn" class="settings-item" type="button">
+          <div class="settings-item-text">
+            <div class="settings-item-title" data-i18n="settings_language_title">App Language</div>
+            <div id="settings-language-value" class="settings-item-sub">Auto</div>
+          </div>
+        </button>
+        <button id="settings-logs-btn" class="settings-item" type="button">
+          <div class="settings-item-text">
+            <div class="settings-item-title" data-i18n="settings_logs_title">System Logs</div>
+            <div class="settings-item-sub" data-i18n="settings_logs_desc">View or copy diagnostic logs for troubleshooting</div>
+          </div>
+          <span class="settings-chevron" aria-hidden="true">›</span>
+        </button>
+      </div>
+
+      <div class="settings-section-title settings-section-spaced" data-i18n="settings_section_about">About</div>
+      <div class="settings-group">
+        <button id="settings-about-btn" class="settings-item" type="button">
+          <div class="settings-item-text">
+            <div class="settings-item-title" data-i18n="about_title">About</div>
+            <div class="settings-item-sub" data-i18n="app_subtitle">Encrypted P2P Web Viewer</div>
+          </div>
+          <span class="settings-chevron" aria-hidden="true">›</span>
+        </button>
       </div>
     </main>
   </div>
@@ -157,6 +200,38 @@
       <div class="modal-actions">
         <button id="unpair-cancel-btn" class="btn-outline" type="button" data-i18n="action_cancel">Cancel</button>
         <button id="unpair-confirm-btn" class="btn-danger" type="button" data-i18n="home_unpair">Unpair</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Language Picker Modal -->
+  <div id="language-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="language-modal-title">
+    <div class="modal">
+      <h2 id="language-modal-title" class="modal-title" data-i18n="settings_language_title">App Language</h2>
+      <div id="language-options" class="lang-options" role="radiogroup"></div>
+      <div class="modal-actions">
+        <button id="language-cancel-btn" class="btn-outline" type="button" data-i18n="action_cancel">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- About Modal -->
+  <div id="about-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="about-modal-title">
+    <div class="modal">
+      <div class="about-hero">
+        <img src="./icons/icon-192.png" alt="CamMonitor" class="about-icon">
+        <h2 id="about-modal-title" class="modal-title" data-i18n="app_title">CamMonitor</h2>
+        <div class="muted about-sub" data-i18n="app_subtitle">Encrypted P2P Web Viewer</div>
+      </div>
+      <p class="about-desc" data-i18n="about_description">Turn your spare Android phone into a private, zero-account home security camera with end-to-end encryption, smart battery protection, and 2-way walkie-talkie intercom.</p>
+      <p class="muted about-license" data-i18n="about_open_source_notice">This app is open source under the Apache 2.0 License.</p>
+      <div id="about-contributors-section" class="about-contributors">
+        <div class="about-contributors-title" data-i18n="about_contributors_title">Contributors</div>
+        <div id="about-contributors-list" class="about-contributors-list"></div>
+      </div>
+      <div class="modal-actions about-actions">
+        <a id="about-github-link" class="btn-primary about-link-btn" href="https://github.com/samlu/CamMonitor" target="_blank" rel="noopener noreferrer" data-i18n="about_view_on_github">View on GitHub</a>
+        <button id="about-close-btn" class="btn-outline" type="button" data-i18n="action_close">Close</button>
       </div>
     </div>
   </div>

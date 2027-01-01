@@ -2,7 +2,6 @@ package com.a0soft.gphone.camonitor.ui.home
 
 import android.content.Intent
 import android.content.res.Configuration
-import android.os.Build
 import android.text.format.DateFormat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -10,7 +9,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -39,7 +37,6 @@ import com.a0soft.gphone.camonitor.data.security.SecurityRepository
 import com.a0soft.gphone.camonitor.data.update.ReleaseChecker
 import com.a0soft.gphone.camonitor.log.AppLogger
 import com.a0soft.gphone.camonitor.ui.common.BatteryInfo
-import com.a0soft.gphone.camonitor.ui.common.LocaleHelper
 import com.a0soft.gphone.camonitor.ui.common.UpdateNotificationHelper
 import com.a0soft.gphone.camonitor.ui.theme.StatusWarning
 import java.text.SimpleDateFormat
@@ -53,8 +50,7 @@ fun HomeRoute(
     onStartViewerMode: (deviceId: String) -> Unit,
     onPairNewCamera: () -> Unit,
     onOpenPairedDevices: () -> Unit,
-    onOpenLogs: () -> Unit,
-    onOpenAbout: () -> Unit
+    onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -67,7 +63,6 @@ fun HomeRoute(
 
     HomeScreen(
         uiState = uiState,
-        currentLanguageTag = LocaleHelper.getCurrentLanguageTag(context),
         onRenameCamera = viewModel::renameCamera,
         onUnpairCamera = viewModel::unpairDevice,
         onMarkStealthIntroSeen = viewModel::markStealthIntroSeen,
@@ -84,19 +79,12 @@ fun HomeRoute(
                 AppLogger.w("HomeRoute", "Failed to open release URL: ${e.message}")
             }
         },
-        onChangeLanguage = { tag ->
-            LocaleHelper.setLanguage(context, tag)
-        },
-        onOpenSystemLanguageSettings = {
-            LocaleHelper.openSystemLanguageSettings(context)
-        },
         onStartCameraMode = onStartCameraMode,
         onPairNewViewer = onPairNewViewer,
         onStartViewerMode = onStartViewerMode,
         onPairNewCamera = onPairNewCamera,
         onOpenPairedDevices = onOpenPairedDevices,
-        onOpenLogs = onOpenLogs,
-        onOpenAbout = onOpenAbout,
+        onOpenSettings = onOpenSettings,
         onRetry = { viewModel.onActivated() }
     )
 }
@@ -105,22 +93,18 @@ fun HomeRoute(
 @Composable
 fun HomeScreen(
     uiState: HomeUiState,
-    currentLanguageTag: String,
     onRenameCamera: (String) -> Unit,
     onUnpairCamera: (String) -> Unit,
     onMarkStealthIntroSeen: () -> Unit,
     onSkipVersion: (String) -> Unit,
     onDismissUpdate: () -> Unit,
     onOpenReleaseUrl: (String) -> Unit,
-    onChangeLanguage: (String) -> Unit,
-    onOpenSystemLanguageSettings: () -> Unit,
     onStartCameraMode: (startInStealth: Boolean) -> Unit,
     onPairNewViewer: () -> Unit,
     onStartViewerMode: (deviceId: String) -> Unit,
     onPairNewCamera: () -> Unit,
     onOpenPairedDevices: () -> Unit,
-    onOpenLogs: () -> Unit,
-    onOpenAbout: () -> Unit,
+    onOpenSettings: () -> Unit,
     onRetry: () -> Unit = {}
 ) {
     if (!uiState.isLoaded) {
@@ -133,7 +117,6 @@ fun HomeScreen(
     var showRenameDialog by remember { mutableStateOf(false) }
     var showStealthIntro by remember { mutableStateOf(false) }
     var cameraToUnpair by remember { mutableStateOf<PairedDevice?>(null) }
-    var showLanguageDialog by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
 
     Scaffold(
@@ -148,17 +131,11 @@ fun HomeScreen(
                     )
                 },
                 actions = {
-                    IconButton(onClick = { showLanguageDialog = true }) {
-                        Icon(Icons.Default.Language, contentDescription = stringResource(R.string.cd_language_settings))
-                    }
-                    IconButton(onClick = onOpenLogs) {
-                        Icon(Icons.Default.Description, contentDescription = stringResource(R.string.system_logs))
-                    }
                     IconButton(onClick = onOpenPairedDevices) {
                         Icon(Icons.Default.Devices, contentDescription = stringResource(R.string.paired_devices))
                     }
-                    IconButton(onClick = onOpenAbout) {
-                        Icon(Icons.Default.Info, contentDescription = stringResource(R.string.about_title))
+                    IconButton(onClick = onOpenSettings) {
+                        Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.settings_title))
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -382,81 +359,6 @@ fun HomeScreen(
             },
             dismissButton = {
                 TextButton(onClick = { cameraToUnpair = null }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            }
-        )
-    }
-
-    // Language Selection Dialog
-    if (showLanguageDialog) {
-        var selectedTag by remember { mutableStateOf(currentLanguageTag) }
-
-        AlertDialog(
-            onDismissRequest = { showLanguageDialog = false },
-            title = { Text(stringResource(R.string.language_picker_title)) },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    val options = listOf(
-                        LocaleHelper.LANGUAGE_FOLLOW_SYSTEM to stringResource(R.string.language_system_default),
-                        LocaleHelper.LANGUAGE_ZH_CN to stringResource(R.string.language_simplified_chinese),
-                        LocaleHelper.LANGUAGE_ZH_TW to stringResource(R.string.language_traditional_chinese),
-                        LocaleHelper.LANGUAGE_EN to stringResource(R.string.language_english),
-                        LocaleHelper.LANGUAGE_JA to stringResource(R.string.language_japanese)
-                    )
-
-                    options.forEach { (tag, label) ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .selectable(
-                                    selected = selectedTag == tag,
-                                    onClick = {
-                                        selectedTag = tag
-                                        showLanguageDialog = false
-                                        onChangeLanguage(tag)
-                                    }
-                                )
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = selectedTag == tag,
-                                onClick = {
-                                    selectedTag = tag
-                                    showLanguageDialog = false
-                                    onChangeLanguage(tag)
-                                }
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(text = label, style = MaterialTheme.typography.bodyLarge)
-                        }
-                    }
-
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                        TextButton(
-                            onClick = {
-                                showLanguageDialog = false
-                                onOpenSystemLanguageSettings()
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.language_open_system_settings))
-                        }
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showLanguageDialog = false }) {
                     Text(stringResource(R.string.action_cancel))
                 }
             }

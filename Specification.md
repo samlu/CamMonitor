@@ -103,6 +103,7 @@ CamMonitor/
 │       │   │       │   ├── CameraPairingScreen.kt   # Displays QR code (PA sender)
 │       │   │       │   └── ViewerPairingScreen.kt   # ZXing QR code scanner (PB receiver)
 │       │   │       ├── devices/ManageDevicesScreen.kt # Paired devices list & revocation
+│       │   │       ├── settings/SettingsScreen.kt   # Grouped M3 Settings screen (Language, Logs, About)
 │       │   │       ├── log/LogViewerScreen.kt       # In-app log viewer, filters, verbosity menu
 │       │   │       ├── about/AboutScreen.kt         # App version, license, contributors card
 │       │   │       ├── common/                      # AudioRouting, Battery, Locale, QR, Lifecycle, Notifications
@@ -329,10 +330,8 @@ Every v2 signaling envelope published on the public MQTT broker carries **zero p
 * **Top App Bar:**
   * Title: `"CamMonitor"` (HeadlineMedium, bold).
   * Actions:
-    * `IconButton(Icons.Default.Language)` $\to$ Opens **Language Selector Menu** (`"System Default"`, `"English"`, `"繁體中文"`, `"简体中文"`, `"日本語"`).
-    * `IconButton(Icons.Default.Description)` $\to$ Opens **In-App Log Viewer**.
-    * `IconButton(Icons.Default.Devices)` $\to$ Opens **Paired Devices Management**.
-    * `IconButton(Icons.Default.Info)` $\to$ Opens **About Screen** (`AppScreen.ABOUT`).
+    * `IconButton(Icons.Default.Devices)` $\to$ Opens **Paired Devices Management** (`AppScreen.MANAGE_DEVICES`).
+    * `IconButton(Icons.Default.Settings)` $\to$ Opens **Settings Screen** (`AppScreen.SETTINGS`), which consolidates **App Language**, **System Logs**, and **About**.
 * **Hardware Pre-Flight Telemetry Bar (`HardwarePreflightBar`):**
   * Integrated directly below the top bar, providing instantaneous hardware status before deployment.
   * Real-time reactive updates via registered `ACTION_BATTERY_CHANGED` receiver and `ConnectivityManager.NetworkCallback`.
@@ -658,6 +657,20 @@ Every v2 signaling envelope published on the public MQTT broker carries **zero p
 
 ---
 
+### 5.8 Screen 8: Settings Screen (`SettingsScreen.kt`)
+* **Top Bar:**
+  * Title: `"Settings"` (`settings_title`).
+  * Navigation icon: Back arrow (`IconButton(Icons.AutoMirrored.Filled.ArrowBack)`).
+* **Modern Material 3 Grouped-Card Layout** (dark OLED theme with `surfaceContainerHigh` cards, `20dp` outer / `4dp` inner corner radii, and `2dp` inter-item spacing):
+  * **Section — General (`settings_section_general`):**
+    * **App Language (`language_picker_title`):** Displays the currently selected language label as subtitle (`languageLabelResId()`). Tapping opens the **Language Picker Dialog** (`"System Default"`, `"简体中文"`, `"繁體中文（台灣）"`, `"English"`, `"日本語"`, plus `"System Language Settings"` on Android 13+). Switching language preserves the `HOME → SETTINGS` back stack across Activity recreation via `rememberSaveable` (`MainActivity.saveSafeBackStack` / `restoreSafeBackStack`).
+    * **System Logs (`system_logs`):** Displays `settings_logs_desc` subtitle with trailing chevron; tapping navigates to `AppScreen.LOGS`.
+  * **Section — About (`settings_section_about`):**
+    * **About (`about_title`):** Displays `Version <VERSION_NAME>` subtitle with trailing chevron; tapping navigates to `AppScreen.ABOUT`.
+* **Architecture:** Implements `SettingsRoute` (stateful) + `SettingsScreen` (stateless, `@Preview`-enabled).
+
+---
+
 ## 6. Architecture & Zero-Config Networking
 
 ```mermaid
@@ -785,7 +798,7 @@ flowchart LR
   * Collapsing all `zh*` tags to `zh-TW` — the previous behaviour — makes Simplified unreachable on mainland devices even when the resources are present.
 * **Language Configuration Surfaces:**
   1. **System "App languages" Setting (Android 13+ / API 33+):** Configured via `android:localeConfig="@xml/locales_config"`. `<locale-config>` must list all four tags (`en`, `zh-CN`, `zh-TW`, `ja`); a missing entry hides the language from the system picker even though the strings exist.
-  2. **In-App Language Picker:** Home Screen top app bar (`Icons.Default.Language`), offering `"Follow System"`, `"简体中文"`, `"繁體中文"`, `"English"` and `"日本語"`.
+  2. **In-App Language Picker:** Inside **Settings → App Language** (`SettingsScreen.kt`), offering `"System Default"`, `"简体中文"`, `"繁體中文（台灣）"`, `"English"` and `"日本語"`.
 * **Dynamic Application & Service Locale Propagation (`LocaleHelper`):**
   * Android's standard `AppCompatDelegate.setApplicationLocales()` and `LocaleManager.setApplicationLocales()` recreate UI activities, but do not automatically refresh the process-level `Application` singleton or background Services.
   * To guarantee that string resource lookups through `CamMonitorApp.instance.getString(...)` and `CameraMonitorService` foreground notifications resolve immediately to the selected language:
@@ -995,7 +1008,8 @@ To guarantee that every pre-release and final release provides a strictly monoto
 
 * **Hosting, Hardened CSP, SRI & Referrer Policy:** Served statically from `main / docs` on GitHub Pages at `https://samlu.github.io/CamMonitor/viewer/` (with `docs/.nojekyll`, `<meta name="referrer" content="no-referrer">` on both `docs/index.html` and `docs/viewer/index.html`).
   * **Strict CSP (Zero `'unsafe-inline'`):** `default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; script-src 'self'; worker-src 'self' blob:; style-src 'self'; img-src 'self' data: blob:; connect-src wss://broker.hivemq.com:8884 wss://broker.emqx.io:8884; media-src 'self' mediastream: blob:;`.
-  * **Zero-Build ES Modules & SRI-Pinned Vendor Scripts:** Uses vendored `mqtt@5.16.1` (`./vendor/mqtt.min.js?v=5.16.1`) and `jsqr@1.4.0` (`./vendor/jsQR.js?v=1.4.0`) protected with SHA-384 Subresource Integrity (`integrity="sha384-..." crossorigin="anonymous"`) and matched in Service Worker `CACHE_NAME = "cammonitor-viewer-v12"`.
+  * **Zero-Build ES Modules & SRI-Pinned Vendor Scripts:** Uses vendored `mqtt@5.16.1` (`./vendor/mqtt.min.js?v=5.16.1`) and `jsqr@1.4.0` (`./vendor/jsQR.js?v=1.4.0`) protected with SHA-384 Subresource Integrity (`integrity="sha384-..." crossorigin="anonymous"`) and matched in Service Worker `CACHE_NAME = "cammonitor-viewer-v13"`.
+  * **Header & Settings View (`#settings-view`):** The Home header exposes a single Settings gear icon button (`#open-settings-btn`) that opens the grouped M3-style Settings view containing **App Language** (`#language-modal`), **System Logs** (`#logs-modal`), and **About** (`#about-modal` with Apache 2.0 notice, GitHub link, and contributor links).
 * **WebCrypto Protocol v2 Parity & Fail-Closed Storage (`crypto.js`, `storage.js`, `signaling.js`):**
   * Generates non-extractable EC P-256 `ECDSA` + `ECDH` `CryptoKey` handles stored in `IndexedDB` (`cammonitor_web_db`, `DB_VERSION = 2`). Upgrading from v1 wipes legacy `identity` and `paired_cameras` while keeping `settings`. If structured-cloning `CryptoKey` fails (`DataCloneError`), storage fails closed to ephemeral in-memory storage (`isEphemeral() === true`, surfacing `#ephemeral-storage-banner`) and **never** writes raw PKCS#8 keys to IndexedDB.
   * Maintains an in-memory `camerasCache` `Map` for $O(1)$ paired lookup and evicts cached peer keys on `deleteCamera()`.
@@ -1003,10 +1017,10 @@ To guarantee that every pre-release and final release provides a strictly monoto
   * `resolveBrokerUrl()` always returns a canonical allowlisted `wss://` URL (never echoing user-supplied ports/paths/userinfo) and supports automatic dual-broker failover (`resolveBrokerOrder` / `getAlternateBrokerUrl`).
 * **Signaling, WebRTC & DOM Hardening (`webrtc.js`, `app.js`, `sw.js`):**
   * Enforces per-attempt `sid`, caps remote/local ICE candidates at `200`, caps DataChannel payloads at `4 KB` with numeric/enum bounds validation, renders diagnostic logs exclusively via safe DOM `textContent`, and redacts full RFC-4122 UUIDs in `logger.exportText()` (matching Android `AppLogger.redactLogTextForExport()`).
-  * Service Worker (`docs/viewer/sw.js`, `cammonitor-viewer-v12`) uses **network-first** for HTML/CSS/`src/*.js` and **cache-first** for version-pinned `vendor/*` and `icons/*`.
+  * Service Worker (`docs/viewer/sw.js`, `cammonitor-viewer-v13`) uses **network-first** for HTML/CSS/`src/*.js` and **cache-first** for version-pinned `vendor/*` and `icons/*`.
 * **Automated Verification Suites:**
-  * `node --test docs/viewer/test/*.test.js` (`config.test.js`, `crypto.test.js`, `pairing.test.js`, `signaling.test.js`, `storage.test.js`, `ui-i18n.test.js`, `webrtc.test.js` — 49 tests).
-  * `.\gradlew.bat testDebugUnitTest` (208 JVM tests across 34 suites, including bidirectional Protocol v2 `WebViewerCryptoInteropTest` ↔ `interop-bridge.mjs`, `VideoOutputTargetTest`, and 4-locale `LocaleResourcesTest`).
+  * `node --test docs/viewer/test/*.test.js` (`config.test.js`, `crypto.test.js`, `pairing.test.js`, `signaling.test.js`, `storage.test.js`, `ui-i18n.test.js`, `webrtc.test.js` — 50 tests).
+  * `.\gradlew.bat testDebugUnitTest` (211 JVM tests across 35 suites, including bidirectional Protocol v2 `WebViewerCryptoInteropTest` ↔ `interop-bridge.mjs`, `VideoOutputTargetTest`, `SettingsLogicTest`, and 4-locale `LocaleResourcesTest`).
 
 
 

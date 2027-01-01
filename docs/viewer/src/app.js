@@ -15,7 +15,9 @@ import {
   detectDefaultViewerName,
   detectIosSafariBanner,
   formatBatteryBadge,
-  formatRelativeLastConnected
+  formatRelativeLastConnected,
+  getLanguageOptionLabel,
+  LANGUAGE_OPTIONS
 } from "./ui.js";
 import {
   createWebRtcViewerSession,
@@ -31,6 +33,7 @@ const storage = createIndexedDbStore();
 const signaling = createSignalingClient({ storage });
 
 let locale = "en";
+let localePref = "auto";
 let t = createTranslator(locale);
 let activeSession = null;
 let activeCamera = null;
@@ -39,6 +42,13 @@ let wakeLockSentinel = null;
 let hudHideTimer = null;
 let lastTapTime = 0;
 let viewerHistoryPushed = false;
+let settingsHistoryPushed = false;
+
+const WEB_CONTRIBUTORS = Object.freeze([
+  { name: "samlu", handle: "@samlu", url: "https://github.com/samlu" },
+  { name: "OWWhale", handle: "@OWWhale", url: "https://github.com/OWWhale" },
+  { name: "Ikko Eltociear Ashimine", handle: "@eltociear", url: "https://github.com/eltociear" }
+]);
 
 let viewerState = {
   connState: "CONNECTING",
@@ -80,8 +90,22 @@ function applyTranslations() {
     const key = el.getAttribute("data-i18n");
     if (key) el.textContent = t(key);
   }
-  const autoOpt = $("lang-select")?.querySelector('option[value="auto"]');
-  if (autoOpt) autoOpt.textContent = t("home_lang_auto");
+  const settingsBtn = $("open-settings-btn");
+  if (settingsBtn) {
+    const label = t("settings_title");
+    settingsBtn.setAttribute("aria-label", label);
+    settingsBtn.setAttribute("title", label);
+  }
+  const settingsBackBtn = $("settings-back-btn");
+  if (settingsBackBtn) {
+    const backLabel = t("action_back");
+    settingsBackBtn.setAttribute("aria-label", backLabel);
+    settingsBackBtn.setAttribute("title", backLabel);
+  }
+  const settingsLangVal = $("settings-language-value");
+  if (settingsLangVal) {
+    settingsLangVal.textContent = getLanguageOptionLabel(localePref, t);
+  }
   const pasteInput = $("pair-paste-input");
   if (pasteInput) {
     pasteInput.placeholder = t("pair_paste_placeholder", {
@@ -705,14 +729,112 @@ function renderLogs() {
   container.scrollTop = container.scrollHeight;
 }
 
+function openSettingsView() {
+  $("home-view").classList.add("hidden");
+  $("settings-view").classList.remove("hidden");
+  const settingsLangVal = $("settings-language-value");
+  if (settingsLangVal) {
+    settingsLangVal.textContent = getLanguageOptionLabel(localePref, t);
+  }
+  if (!settingsHistoryPushed) {
+    try {
+      window.history.pushState({ view: "settings" }, "");
+      settingsHistoryPushed = true;
+    } catch (_) {}
+  }
+}
+
+function closeSettingsView({ fromPopState = false } = {}) {
+  if ($("settings-view").classList.contains("hidden")) return;
+  $("language-modal").classList.add("hidden");
+  $("about-modal").classList.add("hidden");
+  $("logs-modal").classList.add("hidden");
+  $("settings-view").classList.add("hidden");
+  $("home-view").classList.remove("hidden");
+  if (settingsHistoryPushed && !fromPopState && window.history.state?.view === "settings") {
+    settingsHistoryPushed = false;
+    try {
+      window.history.back();
+    } catch (_) {}
+  } else {
+    settingsHistoryPushed = false;
+  }
+}
+
+function openLanguageModal() {
+  const container = $("language-options");
+  if (!container) return;
+  container.replaceChildren();
+  const currentPref = localePref || "auto";
+  for (const opt of LANGUAGE_OPTIONS) {
+    const isSelected = currentPref === opt.value;
+    const btn = createEl("button", isSelected ? "lang-option selected" : "lang-option");
+    btn.type = "button";
+    btn.setAttribute("role", "radio");
+    btn.setAttribute("aria-checked", String(isSelected));
+    const dot = createEl("span", "lang-option-dot");
+    dot.setAttribute("aria-hidden", "true");
+    const label = createEl("span", "", opt.labelKey ? t(opt.labelKey) : opt.label);
+    btn.append(dot, label);
+    btn.addEventListener("click", async () => {
+      $("language-modal").classList.add("hidden");
+      if (opt.value === (localePref || "auto")) return;
+      localePref = opt.value;
+      locale = resolveLocale(localePref === "auto" ? null : localePref);
+      t = createTranslator(locale);
+      applyTranslations();
+      await storage.setSetting("locale", localePref).catch((err) => {
+        logger.w("Settings", `Failed to persist locale: ${err?.message || err}`);
+      });
+      await renderHome();
+    });
+    container.appendChild(btn);
+  }
+  $("language-modal").classList.remove("hidden");
+}
+
+function openAboutModal() {
+  const ghLink = $("about-github-link");
+  if (ghLink) {
+    const owner = encodeURIComponent(APP_CONFIG.project.githubOwner);
+    const repo = encodeURIComponent(APP_CONFIG.project.githubRepo);
+    ghLink.href = `https://github.com/${owner}/${repo}`;
+  }
+  const list = $("about-contributors-list");
+  if (list) {
+    list.replaceChildren();
+    for (const c of WEB_CONTRIBUTORS) {
+      const a = document.createElement("a");
+      a.className = "about-contributor-row";
+      a.href = c.url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.append(
+        createEl("span", "", c.name),
+        createEl("span", "muted", c.handle)
+      );
+      list.appendChild(a);
+    }
+  }
+  $("about-modal").classList.remove("hidden");
+}
+
 function wireEvents() {
-  $("lang-select").addEventListener("change", async (e) => {
-    const val = e.target.value;
-    await storage.setSetting("locale", val);
-    locale = resolveLocale(val === "auto" ? null : val);
-    t = createTranslator(locale);
-    applyTranslations();
-    await renderHome();
+  $("open-settings-btn").addEventListener("click", openSettingsView);
+  $("settings-back-btn").addEventListener("click", () => closeSettingsView());
+  $("settings-language-btn").addEventListener("click", openLanguageModal);
+  $("language-cancel-btn").addEventListener("click", () => $("language-modal").classList.add("hidden"));
+  $("language-modal").addEventListener("click", (e) => {
+    if (e.target === $("language-modal")) $("language-modal").classList.add("hidden");
+  });
+  $("settings-logs-btn").addEventListener("click", () => {
+    renderLogs();
+    $("logs-modal").classList.remove("hidden");
+  });
+  $("settings-about-btn").addEventListener("click", openAboutModal);
+  $("about-close-btn").addEventListener("click", () => $("about-modal").classList.add("hidden"));
+  $("about-modal").addEventListener("click", (e) => {
+    if (e.target === $("about-modal")) $("about-modal").classList.add("hidden");
   });
 
   $("ios-pwa-dismiss-btn").addEventListener("click", async () => {
@@ -749,10 +871,6 @@ function wireEvents() {
 
   $("unpair-cancel-btn").addEventListener("click", () => $("unpair-modal").classList.add("hidden"));
 
-  $("open-logs-btn").addEventListener("click", () => {
-    renderLogs();
-    $("logs-modal").classList.remove("hidden");
-  });
   $("logs-close-btn").addEventListener("click", () => $("logs-modal").classList.add("hidden"));
   $("logs-clear-btn").addEventListener("click", () => {
     logger.clear();
@@ -866,19 +984,44 @@ function wireEvents() {
   window.addEventListener("keydown", (e) => {
     const tag = document.activeElement?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA") return;
-    if (e.code === "Escape" && activeCamera) {
-      e.preventDefault();
-      exitViewer();
-      return;
+    if (e.code === "Escape") {
+      if (!$("language-modal").classList.contains("hidden")) {
+        e.preventDefault();
+        $("language-modal").classList.add("hidden");
+        return;
+      }
+      if (!$("about-modal").classList.contains("hidden")) {
+        e.preventDefault();
+        $("about-modal").classList.add("hidden");
+        return;
+      }
+      if (!$("logs-modal").classList.contains("hidden")) {
+        e.preventDefault();
+        $("logs-modal").classList.add("hidden");
+        return;
+      }
+      if (!$("settings-view").classList.contains("hidden")) {
+        e.preventDefault();
+        closeSettingsView();
+        return;
+      }
+      if (activeCamera) {
+        e.preventDefault();
+        exitViewer();
+        return;
+      }
     }
     if (e.code === "Space" && !e.repeat && activeSession) {
       e.preventDefault();
       activeSession.startPtt();
     }
   });
-  window.addEventListener("popstate", () => {
-    if (activeCamera) {
+  window.addEventListener("popstate", (ev) => {
+    const stateView = ev.state?.view;
+    if (activeCamera && stateView !== "viewer") {
       exitViewer({ fromPopState: true });
+    } else if (!$("settings-view").classList.contains("hidden") && stateView !== "settings") {
+      closeSettingsView({ fromPopState: true });
     }
   });
   window.addEventListener("keyup", (e) => {
@@ -915,10 +1058,9 @@ async function bootstrap() {
   const rawHash = scrubPairHashFromUrl();
 
   const savedLocalePref = await storage.getSetting("locale", "auto");
-  locale = resolveLocale(savedLocalePref === "auto" ? null : savedLocalePref);
+  localePref = savedLocalePref || "auto";
+  locale = resolveLocale(localePref === "auto" ? null : localePref);
   t = createTranslator(locale);
-  const langSelect = $("lang-select");
-  if (langSelect) langSelect.value = savedLocalePref || "auto";
   applyTranslations();
   wireEvents();
 

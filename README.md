@@ -143,10 +143,13 @@ Before first use, pair your two devices:
 
 ---
 
-## Language & System Logs
+## Settings (Language, System Logs & About)
 
-- **Change Language:** Tap the **Globe/Language** icon on the top-right of the Home screen to select between *System Default*, *English*, *繁體中文*, or *日本語*.
-- **System Logs:** Tap the **Document** icon on the top-right of the Home screen to view the connection and signaling diagnostic logs. Tap the Share icon to export the log file.
+Tap the **Settings** gear icon on the top-right of the Home screen (both Android and Web Viewer) to access:
+
+- **App Language:** Select between *System Default* (*Auto* on Web), *English*, *繁體中文*, *简体中文*, or *日本語*.
+- **System Logs:** View connection and signaling diagnostic logs. On Android, tap the Share icon to export the log bundle; on Web Viewer, tap **Copy Logs**.
+- **About:** View app version, update checker (Android), Web Viewer URL, open-source license, and contributors.
 
 ---
 

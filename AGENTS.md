@@ -147,3 +147,31 @@ When the user asks to **"do a code review according to AGENTS.md's complete code
 5. **Phase 4 — i18n, Config Parity & Documentation Sync (`I1`–`I5`)**: Android 4-locale parity, Web Viewer 4-locale parity, `cammonitor.config.json` sync, `Specification.md` + `README.md`/`README_TW.md`/`README_JA.md` alignment, and version/`sw.js`/contributor metadata.
 6. **Phase 5 — Automated Tests, R8 Release Build & Coverage Audit (`T1`–`T5`)**: Run `sync-web-config.mjs --check`, `node --test docs/viewer/test/*.test.js`, `.\gradlew.bat testDebugUnitTest`, `.\gradlew.bat assembleRelease`, audit regression test gaps, and optionally verify on connected ADB devices.
 7. **Phase 6 — Consolidated Verdict & Prioritized Action Plan**: Finalize `P0`–`P3` severity-ranked findings with concrete diffs/fixes and overall verdict (`APPROVE` / `APPROVE WITH NOTES` / `CHANGES REQUESTED`).
+
+---
+
+## 7. Git Workflow (Local Feature Branch + Squash to `main`)
+
+To keep GitHub's `main` history clean while allowing unlimited local WIP commits:
+
+1. **Start a feature/fix**: Never commit WIP directly on `main`. Always branch locally first:
+   - `git checkout main; git pull --ff-only; git checkout -b feat/<short-name>` (or `fix/<short-name>`).
+2. **Save local WIP checkpoints** (only when explicitly asked by the user):
+   - Stage and commit locally on the current feature branch (never push the feature branch unless the user asks for a temporary remote backup).
+3. **Land to `main` (squash & push)** (only when explicitly asked by the user):
+   - Verify current branch is **not** `main` and working tree is clean (or confirm with the user).
+   - Run:
+     ```powershell
+     $branch = git branch --show-current
+     git checkout main
+     git pull --ff-only
+     git merge --squash $branch
+     git commit -m "<type>: <concise summary>"
+     git push origin main
+     git branch -D $branch
+     ```
+   - Never push if tests/checks required for the change are failing or if `merge --squash` produces conflicts (stop and report conflicts).
+4. **Fallback (if WIP commits were accidentally made on local `main` and not yet pushed)**:
+   - Only when explicitly asked by the user: `git reset --soft origin/main`, then create 1 clean commit and push `origin main`.
+5. **Respect Strict Commit & Push Policy (Section 1.3)**:
+   - **NEVER** run `git commit` or `git push` automatically—only execute steps 2–4 when explicitly prompted by the user.

@@ -177,6 +177,12 @@
     <string name="log_clear_description">清除日志</string>
     <string name="log_filter_all">全部</string>
 
+    <!-- Settings Screen -->
+    <string name="settings_title">设置</string>
+    <string name="settings_section_general">常规</string>
+    <string name="settings_section_about">关于</string>
+    <string name="settings_logs_desc">查看或分享诊断日志以协助排查问题</string>
+
     <!-- Language Picker -->
     <string name="language_picker_title">应用语言</string>
     <string name="language_system_default">跟随系统设置</string>
@@ -185,7 +191,6 @@
     <string name="language_traditional_chinese">繁體中文（台灣）</string>
     <string name="language_japanese">日本語</string>
     <string name="language_open_system_settings">系统语言设置</string>
-    <string name="cd_language_settings">更改语言</string>
 
     <!-- Camera Low-Light / Night Mode -->
     <string name="camera_night_mode_active">夜间</string>
