@@ -1,4 +1,4 @@
-const CACHE_NAME = "cammonitor-viewer-v21";
+const CACHE_NAME = "cammonitor-viewer-v22";
 const MEDIAPIPE_CACHE_NAME = "cammonitor-mediapipe-0.10.35";
 const APP_SHELL_URLS = [
   "./",

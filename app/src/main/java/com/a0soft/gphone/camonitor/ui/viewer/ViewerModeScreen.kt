@@ -214,6 +214,11 @@ fun ViewerModeScreen(
             }
         )
     }
+    DisposableEffect(activeTrackController) {
+        onDispose {
+            activeTrackController.dispose()
+        }
+    }
     val activeTrackUiState by activeTrackController.uiState.collectAsState()
     val isActiveTrackOn = activeTrackUiState.phase != ActiveTrackPhase.OFF
     val density = LocalDensity.current
@@ -1712,7 +1717,6 @@ fun ViewerModeScreen(
     DisposableEffect(Unit) {
         AudioRoutingManager.routeToSpeaker(context, adjustVolume = isAudioEnabled)
         onDispose {
-            activeTrackController.dispose()
             if (!isUserExited) {
                 cleanupViewerResources()
             } else {

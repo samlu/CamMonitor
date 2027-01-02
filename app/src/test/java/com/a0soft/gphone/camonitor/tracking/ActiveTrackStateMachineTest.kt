@@ -187,4 +187,53 @@ class ActiveTrackStateMachineTest {
         assertTrue(offCmds.isEmpty())
         assertEquals(ActiveTrackPhase.OFF, sm.uiState.phase)
     }
+
+    @Test
+    fun `detector init failure transitions to OFF with INIT_FAILED notice expiring after 3s`() {
+        val sm = ActiveTrackStateMachine()
+        sm.startInitializing(connectedStatus(), 0L)
+        assertEquals(ActiveTrackPhase.INITIALIZING, sm.uiState.phase)
+
+        val cmds = sm.onDetectorFailed(500L)
+        assertTrue(cmds.isEmpty())
+        assertEquals(ActiveTrackPhase.OFF, sm.uiState.phase)
+        assertEquals(ActiveTrackNotice.INIT_FAILED, sm.uiState.notice)
+
+        sm.onTick(3_499L)
+        assertEquals(ActiveTrackNotice.INIT_FAILED, sm.uiState.notice)
+        sm.onTick(3_500L)
+        assertEquals(ActiveTrackNotice.NONE, sm.uiState.notice)
+    }
+
+    @Test
+    fun `paused target expiration drops to SELECTING without arming auto-return and blocker suppresses 15s return`() {
+        // Expired target while PAUSED drops to SELECTING without arming 15s auto-return
+        val smPaused = ActiveTrackStateMachine()
+        smPaused.startInitializing(connectedStatus(hasHome = true), 0L)
+        smPaused.onDetectorReady(100L)
+        smPaused.onDetections(listOf(personAt(0.75f, 0.50f)), 0, 200L)
+        smPaused.onOverlayTap(0.75f, 0.50f, 0.02f, 0.02f, 250L)
+        smPaused.onGimbalStatus(connectedStatus(hasHome = true, asleep = true), 300L)
+        assertEquals(ActiveTrackPhase.PAUSED, smPaused.uiState.phase)
+
+        smPaused.onDetections(emptyList(), 0, 500L)
+        smPaused.onDetections(emptyList(), 0, 4_000L)
+        assertEquals(ActiveTrackPhase.SELECTING, smPaused.uiState.phase)
+        smPaused.onGimbalStatus(connectedStatus(hasHome = true, asleep = false), 5_000L)
+        assertTrue(smPaused.onTick(25_000L).isEmpty())
+
+        // Blocker active at 15s deadline suppresses GoHome
+        val smBlocked = ActiveTrackStateMachine()
+        smBlocked.startInitializing(connectedStatus(hasHome = true), 0L)
+        smBlocked.onDetectorReady(100L)
+        smBlocked.onDetections(listOf(personAt(0.75f, 0.50f)), 0, 200L)
+        smBlocked.onOverlayTap(0.75f, 0.50f, 0.02f, 0.02f, 250L)
+        smBlocked.onDetections(emptyList(), 0, 1_000L)
+        smBlocked.onTick(1_300L)
+        smBlocked.onTick(4_000L)
+        smBlocked.onGimbalStatus(connectedStatus(hasHome = true, busy = true), 15_000L)
+        assertEquals(ActiveTrackPhase.SELECTING, smBlocked.uiState.phase)
+        assertEquals(ActiveTrackPauseReason.BUSY, smBlocked.uiState.pauseReason)
+        assertTrue(smBlocked.onTick(16_000L).isEmpty())
+    }
 }

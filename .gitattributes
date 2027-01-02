@@ -1,0 +1,2 @@
+# Preserve exact bytes (LF) for vendored Web Viewer assets so SHA-256 / SRI hashes never drift on Windows CRLF checkouts
+docs/viewer/vendor/** -text

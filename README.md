@@ -160,7 +160,7 @@ Tap the **Settings** gear icon on the top-right of the Home screen (both Android
 To prevent spare phones from overheating, battery degradation/swelling, and shortened camera sensor lifespan, CamMonitor is deliberately built as an **on-demand live monitor** rather than a 24/7 continuous recorder:
 
 - **No Continuous Video Recording:** Keeping the camera sensor and video encoder constantly running generates significant heat and degrades the device and battery quickly.
-- **No On-Device Object / Motion Detection:** Continuous computer vision models require holding the camera sensor and NPU/CPU at high utilization indefinitely.
+- **No 24/7 Camera-Side Object / Motion Detection:** Continuous computer vision models on the camera phone require holding the camera sensor and NPU/CPU at high utilization indefinitely. Optional ActiveTrack runs strictly on the Viewer device during active live viewing.
 - **Auto-Standby Power Conservation:** If no viewer is connected for 15 seconds, the camera hardware shuts down completely and enters low-power standby until a viewer connects.
 - **Adding These Features:** If your specific use case requires continuous recording or object detection, you can use AI coding tools to extend this open-source codebase (e.g. adding CameraX `VideoCapture` or MLKit object detection onto the existing pipeline).
 

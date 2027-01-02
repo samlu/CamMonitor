@@ -71,6 +71,21 @@ test("docs/viewer/src/config.js, index.html CSP/SRI/Referrer, and sw.js are sync
     "jsQR.js SRI hash mismatch in index.html"
   );
 
+  // Verify vendored MediaPipe binary asset SHA-256 hashes match vendor/VERSIONS.txt
+  const versionsTxt = fs.readFileSync(path.join(REPO_ROOT, "docs", "viewer", "vendor", "VERSIONS.txt"), "utf8");
+  for (const rel of [
+    "efficientdet_lite0_int8.tflite",
+    "wasm/vision_wasm_internal.wasm",
+    "wasm/vision_wasm_nosimd_internal.wasm"
+  ]) {
+    const bytes = fs.readFileSync(path.join(REPO_ROOT, "docs", "viewer", "vendor", "mediapipe", rel));
+    const sha256 = crypto.createHash("sha256").update(bytes).digest("hex").toUpperCase();
+    assert.ok(
+      versionsTxt.includes(sha256),
+      `MediaPipe vendored asset ${rel} SHA-256 (${sha256}) missing/mismatched in vendor/VERSIONS.txt`
+    );
+  }
+
   // Service worker precaches config.js, tracker.js, and exact versioned vendor paths — NOT lazy MediaPipe WASM/model
   const swJs = fs.readFileSync(path.join(REPO_ROOT, "docs", "viewer", "sw.js"), "utf8");
   assert.ok(swJs.includes('"./src/config.js"'), "docs/viewer/sw.js must precache ./src/config.js");
@@ -89,6 +104,7 @@ test("docs/viewer/src/config.js, index.html CSP/SRI/Referrer, and sw.js are sync
   const appJs = fs.readFileSync(path.join(REPO_ROOT, "docs", "viewer", "src", "app.js"), "utf8");
   assert.ok(appJs.includes('updateViaCache: "none"'), "app.js must register sw.js with updateViaCache: none");
   assert.ok(appJs.includes('"controllerchange"'), "app.js must handle SW controllerchange reloads");
+  assert.ok(appJs.includes('video.addEventListener("resize", syncVideoLayout)'), "app.js must resync overlay layout on video resize");
 
   // Defense-in-depth DOM XSS guard: zero innerHTML/outerHTML assignments in docs/viewer/src/*.js
   const srcDir = path.join(REPO_ROOT, "docs", "viewer", "src");

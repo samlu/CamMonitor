@@ -1195,10 +1195,6 @@ button {
   cursor: not-allowed;
 }
 
-.ctrl-btn.dimmed {
-  opacity: 0.45;
-}
-
 /* ActiveTrack Overlay Canvas & Floating Status Pill */
 .active-track-canvas {
   position: absolute;

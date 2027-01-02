@@ -469,18 +469,21 @@ class Om7GimbalManager(
         val om7 = synchronized(lock) { gimbalInstance }
         if (om7 != null) {
             om7.stopScan()
+            om7.setAutoReconnect(false)
             val curState = om7.connectionInfo.value.state
             if (curState != ConnectionState.IDLE && curState != ConnectionState.DISCONNECTED) {
-                AppLogger.i(tag, "Service stopping: halting motion and disconnecting OM7 BLE synchronously")
+                AppLogger.i(tag, "Service stopping: halting motion and disconnecting OM7 BLE on IO")
                 try {
                     om7.emergencyStop()
                 } catch (e: Exception) {
                     AppLogger.w(tag, "OM7 emergencyStop failed during shutdown: ${e.message}")
                 }
-                try {
-                    om7.disconnectSync(forget = false, timeoutMs = 500L)
-                } catch (e: Exception) {
-                    AppLogger.w(tag, "OM7 disconnectSync failed during shutdown: ${e.message}")
+                scope.launch(Dispatchers.IO) {
+                    try {
+                        om7.disconnectSync(forget = false, timeoutMs = 500L)
+                    } catch (e: Exception) {
+                        AppLogger.w(tag, "OM7 disconnectSync failed during shutdown: ${e.message}")
+                    }
                 }
             }
         }

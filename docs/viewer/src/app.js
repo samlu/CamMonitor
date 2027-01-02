@@ -81,6 +81,9 @@ let activeTrackRunToken = 0;
 let activeTrackSampleTimer = null;
 let activeTrackTickTimer = null;
 let activeTrackNoticeTimer = null;
+let activeTrackTransientHint = null;
+let activeTrackTransientHintTimer = null;
+let activeTrackConsecutiveErrors = 0;
 let activeTrackSampling = false;
 let activeTrackLastSampleMs = 0;
 let activeTrackWorkCanvas = null;
@@ -432,6 +435,25 @@ function clearActiveTrackNoticeTimer() {
   }
 }
 
+function clearActiveTrackTransientHint() {
+  if (activeTrackTransientHintTimer !== null) {
+    clearTimeout(activeTrackTransientHintTimer);
+    activeTrackTransientHintTimer = null;
+  }
+  activeTrackTransientHint = null;
+}
+
+function showActiveTrackTransientHint(text) {
+  clearActiveTrackTransientHint();
+  activeTrackTransientHint = text;
+  renderActiveTrackUi();
+  activeTrackTransientHintTimer = setTimeout(() => {
+    activeTrackTransientHintTimer = null;
+    activeTrackTransientHint = null;
+    renderActiveTrackUi();
+  }, 2600);
+}
+
 function scheduleActiveTrackNoticeRefresh() {
   clearActiveTrackNoticeTimer();
   if (activeTrackMachine.getState().notice === ActiveTrackNotice.NONE) return;
@@ -638,14 +660,16 @@ function renderActiveTrackUi() {
   const trackOn = state.phase !== ActiveTrackPhase.OFF;
   const toggleBtn = $("ctrl-active-track-btn");
   if (toggleBtn) {
+    const canStart = s.state === "CONNECTED" && !s.asleep;
     toggleBtn.classList.toggle("hidden", !s.available);
     toggleBtn.classList.toggle("active", trackOn);
+    toggleBtn.classList.toggle("dimmed", s.available && !trackOn && !canStart);
     toggleBtn.disabled = s.available && gimbalState.panelOpen && !trackOn;
   }
 
   const pill = $("active-track-pill");
   if (!pill) return;
-  const showPill = trackOn || state.notice !== ActiveTrackNotice.NONE;
+  const showPill = trackOn || state.notice !== ActiveTrackNotice.NONE || Boolean(activeTrackTransientHint);
   pill.classList.toggle("hidden", !showPill);
   if (!showPill) return;
 
@@ -655,7 +679,8 @@ function renderActiveTrackUi() {
   else if (
     state.phase === ActiveTrackPhase.LOST_GRACE ||
     state.phase === ActiveTrackPhase.PAUSED ||
-    state.notice === ActiveTrackNotice.INIT_FAILED
+    state.notice === ActiveTrackNotice.INIT_FAILED ||
+    (!trackOn && activeTrackTransientHint)
   ) {
     dot.classList.add("warn");
   } else if (state.phase === ActiveTrackPhase.TRACKING) {
@@ -663,7 +688,9 @@ function renderActiveTrackUi() {
   }
 
   let statusText = "";
-  if (state.notice === ActiveTrackNotice.INIT_FAILED) {
+  if (!trackOn && activeTrackTransientHint) {
+    statusText = activeTrackTransientHint;
+  } else if (state.notice === ActiveTrackNotice.INIT_FAILED) {
     statusText = t("active_track_init_failed");
   } else if (state.notice === ActiveTrackNotice.RETURNING_HOME) {
     statusText = t("active_track_returning_home");
@@ -771,8 +798,10 @@ function stopActiveTrackTimers() {
 
 function turnOffActiveTrack({ sendStop = true, closeDetector = false } = {}) {
   activeTrackRunToken += 1;
+  activeTrackConsecutiveErrors = 0;
   stopActiveTrackTimers();
   clearActiveTrackNoticeTimer();
+  clearActiveTrackTransientHint();
   const cmds = activeTrackMachine.turnOff(sendStop);
   dispatchActiveTrackCommands(cmds);
   if (closeDetector) {
@@ -838,6 +867,7 @@ function sampleActiveTrackFrame() {
       });
     }
     const cmds = activeTrackMachine.onDetections(normalized, rot, performance.now());
+    activeTrackConsecutiveErrors = 0;
     dispatchActiveTrackCommands(cmds);
     if (activeTrackMachine.getState().notice !== ActiveTrackNotice.NONE) {
       scheduleActiveTrackNoticeRefresh();
@@ -845,7 +875,14 @@ function sampleActiveTrackFrame() {
     renderActiveTrackOverlay();
     renderActiveTrackUi();
   } catch (err) {
-    logger.w("ActiveTrack", `Detection frame error: ${err?.message || err}`);
+    activeTrackConsecutiveErrors += 1;
+    if (activeTrackConsecutiveErrors === 1 || activeTrackConsecutiveErrors % 10 === 0) {
+      logger.w("ActiveTrack", `Detection frame error (#${activeTrackConsecutiveErrors}): ${err?.message || err}`);
+    }
+    if (activeTrackConsecutiveErrors >= 10) {
+      turnOffActiveTrack({ sendStop: true, closeDetector: false });
+      showActiveTrackTransientHint(t("active_track_init_failed"));
+    }
   } finally {
     activeTrackSampling = false;
   }
@@ -853,8 +890,18 @@ function sampleActiveTrackFrame() {
 
 async function startActiveTrack() {
   if (!gimbalState.status.available || gimbalState.panelOpen) return;
+  if (gimbalState.status.state !== "CONNECTED") {
+    showActiveTrackTransientHint(t("gimbal_status_offline"));
+    return;
+  }
+  if (gimbalState.status.asleep) {
+    showActiveTrackTransientHint(t("gimbal_status_asleep"));
+    return;
+  }
   const runToken = ++activeTrackRunToken;
+  activeTrackConsecutiveErrors = 0;
   clearActiveTrackNoticeTimer();
+  clearActiveTrackTransientHint();
   dispatchActiveTrackCommands(activeTrackMachine.startInitializing(gimbalState.status));
   renderActiveTrackOverlay();
   renderActiveTrackUi();
@@ -1768,6 +1815,7 @@ function wireEvents() {
   $("viewer-back-btn").addEventListener("click", () => exitViewer());
   const video = $("remote-video");
   video.addEventListener("loadedmetadata", syncVideoLayout);
+  video.addEventListener("resize", syncVideoLayout);
   video.addEventListener("loadeddata", () => activeSession?.notifyFirstFrame());
   video.addEventListener("playing", () => activeSession?.notifyFirstFrame());
   window.addEventListener("resize", syncVideoLayout);

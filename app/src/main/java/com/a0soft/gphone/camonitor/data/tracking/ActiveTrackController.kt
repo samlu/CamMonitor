@@ -7,6 +7,7 @@ import androidx.core.graphics.createBitmap
 import com.a0soft.gphone.camonitor.data.model.ControlCommand
 import com.a0soft.gphone.camonitor.data.model.LogLevel
 import com.a0soft.gphone.camonitor.log.AppLogger
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -29,14 +30,16 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ActiveTrackController(
-    context: Context,
+    context: Context?,
     private val onSendCommand: (ControlCommand) -> Unit,
-    private val detectorFactory: (Context) -> ObjectDetectorBackend = { ctx -> MediaPipeObjectDetector(ctx) },
+    private val detectorFactory: (Context?) -> ObjectDetectorBackend = { ctx ->
+        MediaPipeObjectDetector(requireNotNull(ctx) { "Context required for default MediaPipeObjectDetector" })
+    },
     private val clockMs: () -> Long = { SystemClock.elapsedRealtime() },
-    private val minSampleIntervalMs: Long = DEFAULT_MIN_SAMPLE_INTERVAL_MS
+    private val minSampleIntervalMs: Long = DEFAULT_MIN_SAMPLE_INTERVAL_MS,
+    private val workerDispatcher: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1)
 ) {
-    private val appContext = context.applicationContext
-    private val workerDispatcher = Dispatchers.Default.limitedParallelism(1)
+    private val appContext = context?.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + workerDispatcher)
     private val stateLock = Any()
     private val stateMachine = ActiveTrackStateMachine()
@@ -63,58 +66,60 @@ class ActiveTrackController(
     private var tickJob: Job? = null
 
     fun turnOn(gimbalStatus: ControlCommand.GimbalStatus) {
-        if (isDisposed) return
         val epoch: Long
         val commands: List<ActiveTrackCommand>
+        val shouldStart: Boolean
         synchronized(stateLock) {
-            if (stateMachine.uiState.phase != ActiveTrackPhase.OFF) return
+            if (isDisposed || stateMachine.uiState.phase != ActiveTrackPhase.OFF) return
             sessionEpoch++
             epoch = sessionEpoch
             commands = stateMachine.startInitializing(gimbalStatus, clockMs())
             publishStateLocked()
+            shouldStart = stateMachine.uiState.phase == ActiveTrackPhase.INITIALIZING
+            if (shouldStart) {
+                startTickLoopLocked(epoch)
+                initJob?.cancel()
+                initJob = scope.launch {
+                    val loaded = try {
+                        detector ?: detectorFactory(appContext).also { detector = it }
+                    } catch (t: Throwable) {
+                        AppLogger.e(TAG, "Failed to initialize MediaPipe ObjectDetector", t)
+                        null
+                    }
+
+                    if (isDisposed) {
+                        if (loaded != null) {
+                            closeDetectorAndBuffers()
+                        }
+                        return@launch
+                    }
+
+                    var becameReady = false
+                    val postInitCommands = synchronized(stateLock) {
+                        if (isDisposed || epoch != sessionEpoch || stateMachine.uiState.phase != ActiveTrackPhase.INITIALIZING) {
+                            emptyList()
+                        } else if (loaded != null) {
+                            isSamplingActive = true
+                            becameReady = true
+                            stateMachine.onDetectorReady(clockMs())
+                        } else {
+                            isSamplingActive = false
+                            stopTickLoopLocked()
+                            stateMachine.onDetectorFailed(clockMs())
+                        }.also {
+                            publishStateLocked()
+                        }
+                    }
+                    if (becameReady) {
+                        AppLogger.i(TAG, "ActiveTrack ready (SELECTING)")
+                    }
+                    dispatchCommands(postInitCommands)
+                }
+            }
         }
         dispatchCommands(commands)
-
-        if (stateMachine.uiState.phase != ActiveTrackPhase.INITIALIZING) return
-
-        AppLogger.i(TAG, "ActiveTrack starting (epoch=$epoch)")
-        startTickLoop(epoch)
-
-        initJob?.cancel()
-        initJob = scope.launch {
-            val loaded = try {
-                detector ?: detectorFactory(appContext).also { detector = it }
-            } catch (t: Throwable) {
-                AppLogger.e(TAG, "Failed to initialize MediaPipe ObjectDetector", t)
-                null
-            }
-
-            if (isDisposed || epoch != sessionEpoch) {
-                if (loaded != null && isDisposed) {
-                    closeDetectorAndBuffers()
-                }
-                return@launch
-            }
-
-            val postInitCommands = synchronized(stateLock) {
-                if (epoch != sessionEpoch || stateMachine.uiState.phase != ActiveTrackPhase.INITIALIZING) {
-                    emptyList()
-                } else if (loaded != null) {
-                    isSamplingActive = true
-                    stateMachine.onDetectorReady(clockMs())
-                } else {
-                    isSamplingActive = false
-                    stateMachine.onDetectorFailed(clockMs())
-                }.also {
-                    publishStateLocked()
-                }
-            }
-            if (loaded != null && epoch == sessionEpoch) {
-                AppLogger.i(TAG, "ActiveTrack ready (SELECTING)")
-            } else {
-                stopTickLoop()
-            }
-            dispatchCommands(postInitCommands)
+        if (shouldStart) {
+            AppLogger.i(TAG, "ActiveTrack starting (epoch=$epoch)")
         }
     }
 
@@ -125,12 +130,12 @@ class ActiveTrackController(
             wasActive = stateMachine.uiState.phase != ActiveTrackPhase.OFF
             sessionEpoch++
             isSamplingActive = false
+            initJob?.cancel()
+            initJob = null
+            stopTickLoopLocked()
             commands = stateMachine.turnOff(sendStop = sendStop)
             publishStateLocked()
         }
-        initJob?.cancel()
-        initJob = null
-        stopTickLoop()
         dispatchCommands(commands)
         if (wasActive) {
             AppLogger.i(TAG, "ActiveTrack turned OFF (sendStop=$sendStop)")
@@ -138,33 +143,34 @@ class ActiveTrackController(
     }
 
     fun onGimbalStatus(status: ControlCommand.GimbalStatus) {
-        if (isDisposed) return
         val commands = synchronized(stateLock) {
+            if (isDisposed) return
+            val wasActive = stateMachine.uiState.phase != ActiveTrackPhase.OFF
             val cmds = stateMachine.onGimbalStatus(status, clockMs())
-            if (stateMachine.uiState.phase == ActiveTrackPhase.OFF) {
+            if (wasActive && stateMachine.uiState.phase == ActiveTrackPhase.OFF) {
                 isSamplingActive = false
                 sessionEpoch++
+                initJob?.cancel()
+                initJob = null
+                stopTickLoopLocked()
             }
             publishStateLocked()
             cmds
-        }
-        if (stateMachine.uiState.phase == ActiveTrackPhase.OFF) {
-            stopTickLoop()
         }
         dispatchCommands(commands)
     }
 
     fun setClassFilter(filter: ActiveTrackClassFilter) {
-        if (isDisposed) return
         synchronized(stateLock) {
+            if (isDisposed) return
             stateMachine.setClassFilter(filter)
             publishStateLocked()
         }
     }
 
     fun onOverlayTap(nx: Float, ny: Float, slopX: Float, slopY: Float): Boolean {
-        if (isDisposed) return false
         val (consumed, commands) = synchronized(stateLock) {
+            if (isDisposed) return false
             val result = stateMachine.onOverlayTap(nx, ny, slopX, slopY, clockMs())
             publishStateLocked()
             result
@@ -174,8 +180,8 @@ class ActiveTrackController(
     }
 
     fun untrackManual() {
-        if (isDisposed) return
         val commands = synchronized(stateLock) {
+            if (isDisposed) return
             val cmds = stateMachine.untrackManual()
             publishStateLocked()
             cmds
@@ -189,7 +195,7 @@ class ActiveTrackController(
      * the decoder's texture pool, then runs YUV->ARGB + MediaPipe inference on the worker.
      */
     fun onVideoFrame(frame: VideoFrame, effectiveRotationDeg: Int) {
-        if (!isSamplingActive || isDisposed) return
+        if (!isSamplingActive || isDisposed || !scope.isActive) return
         val nowMs = clockMs()
         if (nowMs - lastSampleMs < minSampleIntervalMs) return
         if (!isProcessing.compareAndSet(false, true)) return
@@ -204,11 +210,22 @@ class ActiveTrackController(
             return
         }
 
+        val released = AtomicBoolean(false)
+        fun releaseOnce() {
+            if (released.compareAndSet(false, true)) {
+                try {
+                    i420.release()
+                } catch (_: Throwable) {
+                }
+                isProcessing.set(false)
+            }
+        }
+
         lastSampleMs = nowMs
         val epoch = sessionEpoch
         val rot = effectiveRotationDeg
 
-        scope.launch {
+        val job = scope.launch {
             try {
                 if (isDisposed || !isSamplingActive || epoch != sessionEpoch) {
                     return@launch
@@ -267,15 +284,17 @@ class ActiveTrackController(
             } catch (t: Throwable) {
                 AppLogger.w(TAG, "ActiveTrack frame processing error: ${t.message}")
             } finally {
-                runCatching { i420.release() }
-                isProcessing.set(false)
+                releaseOnce()
             }
         }
+        job.invokeOnCompletion { releaseOnce() }
     }
 
     fun dispose() {
-        if (isDisposed) return
-        isDisposed = true
+        synchronized(stateLock) {
+            if (isDisposed) return
+            isDisposed = true
+        }
         turnOff(sendStop = true)
         scope.launch {
             closeDetectorAndBuffers()
@@ -283,7 +302,7 @@ class ActiveTrackController(
         }
     }
 
-    private fun startTickLoop(epoch: Long) {
+    private fun startTickLoopLocked(epoch: Long) {
         tickJob?.cancel()
         tickJob = scope.launch {
             while (isActive && !isDisposed && epoch == sessionEpoch) {
@@ -297,13 +316,20 @@ class ActiveTrackController(
         }
     }
 
-    private fun stopTickLoop() {
+    private fun stopTickLoopLocked() {
         tickJob?.cancel()
         tickJob = null
     }
 
+    internal fun isTickLoopActiveForTest(): Boolean = synchronized(stateLock) {
+        tickJob?.isActive == true
+    }
+
     private fun closeDetectorAndBuffers() {
-        runCatching { detector?.close() }
+        try {
+            detector?.close()
+        } catch (_: Throwable) {
+        }
         detector = null
         reusableBitmap?.let { if (!it.isRecycled) it.recycle() }
         reusableBitmap = null

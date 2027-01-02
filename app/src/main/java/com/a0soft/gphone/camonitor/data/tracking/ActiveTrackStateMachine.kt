@@ -261,7 +261,7 @@ class ActiveTrackStateMachine(
                 }
             }
 
-            else -> Unit
+            ActiveTrackPhase.OFF, ActiveTrackPhase.INITIALIZING -> Unit
         }
 
         commands.addAll(checkNoticeExpiry(nowMs))

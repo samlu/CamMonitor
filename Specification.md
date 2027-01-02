@@ -68,6 +68,9 @@ CamMonitor/
 │       │   │   │   ├── camera/
 │       │   │   │   │   ├── CameraXVideoCapturer.kt # CameraX binding, sensor mapping, Night extension
 │       │   │   │   │   └── TorchManager.kt  # Camera flashlight state & hardware control
+│       │   │   │   ├── gimbal/
+│       │   │   │   │   ├── Om7GimbalManager.kt  # OM7 BLE bridge, lease/deadman, status broadcast
+│       │   │   │   │   └── Om7GimbalPrefs.kt    # Persisted OM7 pairing, axis invert, Home pose prefs
 │       │   │   │   ├── model/Models.kt      # Domain data classes, signaling events, LogLevel
 │       │   │   │   ├── update/
 │       │   │   │   │   ├── ReleaseInfo.kt       # GitHub Release model & asset parser
@@ -107,15 +110,18 @@ CamMonitor/
 │       │   │       │   └── UpdateBannerCard.kt  # Non-blocking M3 update notification card
 │       │   │       ├── camera/CameraModeScreen.kt   # Camera mode preview, OLED blackout saver
 │       │   │       ├── viewer/ViewerModeScreen.kt   # WebRTC video surface, overlay controls
+│       │   │       ├── gimbal/GimbalThumbstick.kt   # 2D Pan/Tilt thumbstick, center-hold & overlay card
 │       │   │       ├── tracking/ActiveTrackOverlay.kt # Pixel-aligned box overlay, status pill & COCO label i18n
 │       │   │       ├── pairing/
 │       │   │       │   ├── CameraPairingScreen.kt   # Displays QR code (PA sender)
 │       │   │       │   └── ViewerPairingScreen.kt   # ZXing QR code scanner (PB receiver)
 │       │   │       ├── devices/ManageDevicesScreen.kt # Paired devices list & revocation
-│       │   │       ├── settings/SettingsScreen.kt   # Grouped M3 Settings screen (Language, Logs, About)
+│       │   │       ├── settings/
+│       │   │       │   ├── SettingsScreen.kt        # Grouped M3 Settings screen (Language, Hardware, Logs, About)
+│       │   │       │   └── GimbalSettingsScreen.kt  # OM7 BLE scan/pair, invert, Home pose & test pad
 │       │   │       ├── log/LogViewerScreen.kt       # In-app log viewer, filters, verbosity menu
 │       │   │       ├── about/AboutScreen.kt         # App version, license, contributors card
-│       │   │       ├── common/                      # AudioRouting, Battery, Locale, QR, Lifecycle, Notifications
+│       │   │       ├── common/                      # AudioRouting, Battery, Locale, QR, Lifecycle, Notifications, TooltipIconButton
 │       │   │       └── theme/                       # Material3 Color & Theme definitions
 │       │   └── res/
 │       │       ├── xml/data_extraction_rules.xml    # Blocks Android 12+ cloud backup & device transfer
@@ -1026,7 +1032,7 @@ To guarantee that every pre-release and final release provides a strictly monoto
 
 * **Hosting, Hardened CSP, SRI & Referrer Policy:** Served statically from `main / docs` on GitHub Pages at `https://samlu.github.io/CamMonitor/viewer/` (with `docs/.nojekyll`, `<meta name="referrer" content="no-referrer">` on both `docs/index.html` and `docs/viewer/index.html`).
   * **Strict CSP (Zero `'unsafe-inline'` / Zero `'unsafe-eval'`):** `default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss://broker.hivemq.com:8884 wss://broker.emqx.io:8884; media-src 'self' mediastream: blob:;` (`'wasm-unsafe-eval'` enables WebAssembly compilation and `connect-src 'self'` allows same-origin MediaPipe WASM/model `fetch()` without allowing JS `eval`).
-  * **Zero-Build ES Modules & SRI-Pinned Vendor Scripts:** Uses vendored `mqtt@5.16.1` (`./vendor/mqtt.min.js?v=5.16.1`) and `jsqr@1.4.0` (`./vendor/jsQR.js?v=1.4.0`) protected with SHA-384 Subresource Integrity (`integrity="sha384-..." crossorigin="anonymous"`) and precached in Service Worker `CACHE_NAME = "cammonitor-viewer-v21"`. Lazy ActiveTrack assets under `./vendor/mediapipe/` (`@mediapipe/tasks-vision@0.10.35` + `efficientdet_lite0_int8.tflite`) are excluded from `APP_SHELL_URLS` and stored in a dedicated `MEDIAPIPE_CACHE_NAME = "cammonitor-mediapipe-0.10.35"` cache so routine app-shell bumps never force a re-download.
+  * **Zero-Build ES Modules & SRI-Pinned Vendor Scripts:** Uses vendored `mqtt@5.16.1` (`./vendor/mqtt.min.js?v=5.16.1`) and `jsqr@1.4.0` (`./vendor/jsQR.js?v=1.4.0`) protected with SHA-384 Subresource Integrity (`integrity="sha384-..." crossorigin="anonymous"`) and precached in Service Worker `CACHE_NAME = "cammonitor-viewer-v22"`. Lazy ActiveTrack assets under `./vendor/mediapipe/` (`@mediapipe/tasks-vision@0.10.35` + `efficientdet_lite0_int8.tflite`) are excluded from `APP_SHELL_URLS` and stored in a dedicated `MEDIAPIPE_CACHE_NAME = "cammonitor-mediapipe-0.10.35"` cache so routine app-shell bumps never force a re-download.
   * **Header & Settings View (`#settings-view`):** The Home header exposes a single Settings gear icon button (`#open-settings-btn`) that opens the grouped M3-style Settings view containing **App Language** (`#language-modal`), **System Logs** (`#logs-modal`), and **About** (`#about-modal` with Apache 2.0 notice, GitHub link, and contributor links).
 * **WebCrypto Protocol v2 Parity & Fail-Closed Storage (`crypto.js`, `storage.js`, `signaling.js`):**
   * Generates non-extractable EC P-256 `ECDSA` + `ECDH` `CryptoKey` handles stored in `IndexedDB` (`cammonitor_web_db`, `DB_VERSION = 2`). Upgrading from v1 wipes legacy `identity` and `paired_cameras` while keeping `settings`. If structured-cloning `CryptoKey` fails (`DataCloneError`), storage fails closed to ephemeral in-memory storage (`isEphemeral() === true`, surfacing `#ephemeral-storage-banner`) and **never** writes raw PKCS#8 keys to IndexedDB.
@@ -1035,10 +1041,10 @@ To guarantee that every pre-release and final release provides a strictly monoto
   * `resolveBrokerUrl()` always returns a canonical allowlisted `wss://` URL (never echoing user-supplied ports/paths/userinfo) and supports automatic dual-broker failover (`resolveBrokerOrder` / `getAlternateBrokerUrl`).
 * **Signaling, WebRTC & DOM Hardening (`webrtc.js`, `app.js`, `sw.js`):**
   * Enforces per-attempt `sid`, caps remote/local ICE candidates at `200`, caps DataChannel payloads at `4 KB` with numeric/enum bounds validation, renders diagnostic logs exclusively via safe DOM `textContent`, and redacts full RFC-4122 UUIDs in `logger.exportText()` (matching Android `AppLogger.redactLogTextForExport()`).
-  * Service Worker (`docs/viewer/sw.js`, `cammonitor-viewer-v21`) uses **network-first** with `{ cache: "no-cache" }` ETag revalidation for HTML/CSS/`src/*.js` (bypassing GitHub Pages' 10-min HTTP `max-age`), `updateViaCache: "none"` registration, and `controllerchange` auto-reload when idle (deferred until `exitViewer()` if a live stream is active); **cache-first** for version-pinned `vendor/*` and `icons/*`, plus a separate lazy `cammonitor-mediapipe-0.10.35` cache for `./vendor/mediapipe/`.
+  * Service Worker (`docs/viewer/sw.js`, `cammonitor-viewer-v22`) uses **network-first** with `{ cache: "no-cache" }` ETag revalidation for HTML/CSS/`src/*.js` (bypassing GitHub Pages' 10-min HTTP `max-age`), `updateViaCache: "none"` registration, and `controllerchange` auto-reload when idle (deferred until `exitViewer()` if a live stream is active); **cache-first** for version-pinned `vendor/*` and `icons/*`, plus a separate lazy `cammonitor-mediapipe-0.10.35` cache for `./vendor/mediapipe/`.
 * **Automated Verification Suites:**
   * `node --test docs/viewer/test/*.test.js` (`config.test.js`, `crypto.test.js`, `pairing.test.js`, `signaling.test.js`, `storage.test.js`, `tracker.test.js`, `ui-i18n.test.js`, `webrtc.test.js` — 71 tests).
-  * `.\gradlew.bat testDebugUnitTest` (257 JVM tests across 41 suites, including crypto/interop, signaling, gimbal, `ActiveTrackTrackerTest`, `ActiveTrackServoControllerTest`, `ActiveTrackStateMachineTest`, `ActiveTrackYuvConverterTest`, and 4-locale `LocaleResourcesTest`).
+  * `.\gradlew.bat testDebugUnitTest` (263 JVM tests across 42 suites, including crypto/interop, signaling, gimbal, `ActiveTrackControllerTest`, `ActiveTrackTrackerTest`, `ActiveTrackServoControllerTest`, `ActiveTrackStateMachineTest`, `ActiveTrackYuvConverterTest`, and 4-locale `LocaleResourcesTest`).
 
 ---
 
