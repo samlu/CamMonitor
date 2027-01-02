@@ -176,6 +176,22 @@ To prevent spare phones from overheating, battery degradation/swelling, and shor
 
 ---
 
+## Legal Notices & Disclaimers
+
+### Trademark Disclaimer
+**DJI**, **OSMO**, and **OSMO Mobile** are trademarks or registered trademarks of SZ DJI Technology Co., Ltd. and its affiliates. **CamMonitor** is an independent, community-developed project and is **not affiliated with, endorsed by, sponsored by, or officially connected with DJI** or any of its subsidiaries.
+
+### Disclaimer of Liability
+This software is provided **"AS IS"**, without warranty of any kind, express or implied, including but not limited to the warranties of merchantability, fitness for a particular purpose, and non-infringement.
+
+**By using this software, you acknowledge and agree that:**
+- If using optional OM7 gimbal control or ActiveTrack, you assume full responsibility for verifying that your device is securely mounted, balanced, and unobstructed prior to issuing any motor commands.
+- CamMonitor is **not** a certified security, alarm, medical, or life-safety system; you remain responsible for monitoring battery health, thermal conditions, and network reliability on spare devices.
+- You use this software entirely at your own risk, and the authors and contributors accept **no liability** for any hardware damage, physical injury, property or data loss, missed alerts/outages, gimbal malfunction, or voiding of the manufacturer's warranty resulting from the use or misuse of this application.
+- Unofficial Bluetooth LE / DUML protocol interoperability may change or break without notice following DJI firmware updates.
+
+---
+
 ## License
 
 This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENSE) file for details.
