@@ -9,6 +9,14 @@
 
 ---
 
+## 跟隨模式示範
+
+![CamMonitor 跟隨模式示範](docs/media/follow_mode_demo.gif)
+
+*選配的**跟隨模式**於 Android 或網頁觀看端執行裝置端 AI 偵測（不消耗鏡頭手機 CPU 效能），平滑控制 **DJI Osmo Mobile 7** 雲台：點選人物或寵物即可開始跟隨、點擊即可取消並切換目標，目標離開畫面達 15 秒自動回到**原位**。（[720p MP4](docs/media/follow_mode_demo.mp4)）*
+
+---
+
 ## 主要特色
 
 - **零帳號設定：** 無需註冊、不需密碼，透過單次動態加密 QR Code 即可迅速完成配對。

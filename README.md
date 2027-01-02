@@ -9,6 +9,14 @@ That spare Android phone in your drawer can be a home security camera — no acc
 
 ---
 
+## Follow Mode Demo
+
+![CamMonitor Follow Mode Demo](docs/media/follow_mode_demo.gif)
+
+*Optional **Follow Mode** runs on-device AI detection on the Android or Web Viewer (zero camera CPU AI load) to smoothly steer a **DJI Osmo Mobile 7** gimbal — tap a person or pet to follow, tap to unfollow & switch subjects, and auto-return **Home** after 15 s out of view. ([720p MP4](docs/media/follow_mode_demo.mp4))*
+
+---
+
 ## Key Features
 
 - **Zero-Account Setup:** No signups, passwords, or cloud accounts. Pairing is completed instantly via an encrypted one-time QR code.
