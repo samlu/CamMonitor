@@ -1,4 +1,4 @@
-const CACHE_NAME = "cammonitor-viewer-v17";
+const CACHE_NAME = "cammonitor-viewer-v18";
 const APP_SHELL_URLS = [
   "./",
   "./index.html",
@@ -21,9 +21,23 @@ const APP_SHELL_URLS = [
   "./src/logger.js"
 ];
 
+function isVersionPinnedAsset(url) {
+  return url.includes("/vendor/") || url.includes("/icons/");
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL_URLS)).then(() => self.skipWaiting())
+    caches
+      .open(CACHE_NAME)
+      .then((cache) =>
+        Promise.all(
+          APP_SHELL_URLS.map((u) => {
+            const req = isVersionPinnedAsset(u) ? u : new Request(u, { cache: "no-cache" });
+            return cache.add(req);
+          })
+        )
+      )
+      .then(() => self.skipWaiting())
   );
 });
 
@@ -52,7 +66,7 @@ self.addEventListener("fetch", (event) => {
 
   if (request.mode === "navigate") {
     event.respondWith(
-      fetch(request)
+      fetch(new Request(request, { cache: "no-cache" }))
         .then((resp) => {
           if (resp && resp.ok) {
             const copy = resp.clone();
@@ -65,10 +79,10 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Network-first for app ES modules & CSS to prevent HTML/JS version skew across deploys
+  // Network-first (bypassing stale HTTP max-age cache via ETag revalidation) for app ES modules & CSS
   if (isAppCodeRequest(url)) {
     event.respondWith(
-      fetch(request)
+      fetch(new Request(request, { cache: "no-cache" }))
         .then((resp) => {
           if (resp && resp.ok) {
             const copy = resp.clone();

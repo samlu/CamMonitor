@@ -67,6 +67,10 @@ test("docs/viewer/src/config.js, index.html CSP/SRI/Referrer, and sw.js are sync
   assert.ok(swJs.includes('"./src/config.js"'), "docs/viewer/sw.js must precache ./src/config.js");
   assert.ok(swJs.includes('"./vendor/mqtt.min.js?v=5.16.1"'), "sw.js must precache versioned mqtt.min.js");
   assert.ok(swJs.includes('"./vendor/jsQR.js?v=1.4.0"'), "sw.js must precache versioned jsQR.js");
+  assert.ok(swJs.includes('cache: "no-cache"'), "sw.js must revalidate app shell/code past HTTP max-age cache");
+  const appJs = fs.readFileSync(path.join(REPO_ROOT, "docs", "viewer", "src", "app.js"), "utf8");
+  assert.ok(appJs.includes('updateViaCache: "none"'), "app.js must register sw.js with updateViaCache: none");
+  assert.ok(appJs.includes('"controllerchange"'), "app.js must handle SW controllerchange reloads");
 
   // Defense-in-depth DOM XSS guard: zero innerHTML/outerHTML assignments in docs/viewer/src/*.js
   const srcDir = path.join(REPO_ROOT, "docs", "viewer", "src");

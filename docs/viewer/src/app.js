@@ -47,6 +47,9 @@ let hudHideTimer = null;
 let lastTapTime = 0;
 let viewerHistoryPushed = false;
 let settingsHistoryPushed = false;
+let pendingSwReload = false;
+let swReloading = false;
+let isPairingInProgress = false;
 
 const GIMBAL_HOLD_CIRCUMFERENCE = 150.8;
 const gimbalThrottler = createGimbalThrottler();
@@ -869,6 +872,11 @@ async function exitViewer({ fromPopState = false } = {}) {
   }
   await releaseWakeLock();
   await signaling.stopListening();
+  if (pendingSwReload && !swReloading) {
+    swReloading = true;
+    window.location.reload();
+    return;
+  }
   $("viewer-view").classList.add("hidden");
   $("home-view").classList.remove("hidden");
   await renderHome();
@@ -1501,7 +1509,27 @@ async function bootstrap() {
   wireEvents();
 
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("./sw.js").catch(() => {});
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!hadController || swReloading) return;
+      if (activeCamera || isPairingInProgress) {
+        pendingSwReload = true;
+        return;
+      }
+      swReloading = true;
+      window.location.reload();
+    });
+    navigator.serviceWorker
+      .register("./sw.js", { updateViaCache: "none" })
+      .then((reg) => {
+        reg.update().catch(() => {});
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState === "visible" && !swReloading) {
+            reg.update().catch(() => {});
+          }
+        });
+      })
+      .catch(() => {});
   }
 
   await renderHome();
@@ -1509,7 +1537,12 @@ async function bootstrap() {
   if (rawHash) {
     const parsed = parsePairingInputDetailed(rawHash);
     if (parsed.ok) {
-      await startPairingFromPayload(parsed.payload);
+      isPairingInProgress = true;
+      try {
+        await startPairingFromPayload(parsed.payload);
+      } finally {
+        isPairingInProgress = false;
+      }
     } else {
       openPairModal("paste");
       $("pair-error-msg").textContent =
