@@ -236,4 +236,21 @@ class FollowModeStateMachineTest {
         assertEquals(FollowModePauseReason.BUSY, smBlocked.uiState.pauseReason)
         assertTrue(smBlocked.onTick(16_000L).isEmpty())
     }
+
+    @Test
+    fun `untrackManual with nowMs filters stale ghost tracks during LOST_GRACE`() {
+        val sm = FollowModeStateMachine()
+        sm.startInitializing(connectedStatus(), 0L)
+        sm.onDetectorReady(100L)
+        sm.onDetections(listOf(personAt(0.75f, 0.50f)), 0, 200L)
+        sm.onOverlayTap(0.75f, 0.50f, 0.02f, 0.02f, 250L)
+
+        // Lost at 1000ms (lastSeen=200ms); at 1500ms age is 1300ms > 400ms unselectedPersistenceMs
+        sm.onDetections(emptyList(), 0, 1_000L)
+        assertEquals(FollowModePhase.LOST_GRACE, sm.uiState.phase)
+        val cmds = sm.untrackManual(1_500L)
+        assertEquals(listOf(FollowModeCommand.Stop), cmds)
+        assertEquals(FollowModePhase.SELECTING, sm.uiState.phase)
+        assertTrue(sm.uiState.visibleObjects.isEmpty())
+    }
 }

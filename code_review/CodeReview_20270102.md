@@ -2,7 +2,7 @@
 
 ## Executive Summary & Verdict
 
-- **Overall Verdict:** **CHANGES REQUESTED**
+- **Overall Verdict:** **RESOLVED — PASS** *(originally `CHANGES REQUESTED` at `8fa5725`; all `P1`, `P2` except release version bump `P2-5`, and `P3` findings fixed in `e2deb05` and renamed to `FollowMode` in `114f42c`)*
 - **Scope:** Full 7-phase `AGENTS.md` audit of all **67 files / 9 commits (`2.0.3..HEAD` @ `8fa5725`)**, focusing on **FollowMode (Android Phase 1 + Web Viewer Phase 2)** alongside Settings, OM7 Gimbal control, Web SW auto-update, and README disclaimers.
 - **Automated Baseline:** Android JVM **`257/257` PASS** (`41` suites, `--rerun-tasks`), Web Viewer **`71/71` PASS**, `sync-web-config --check` **OK**, R8 Release APK (`47.87 MB`) **BUILD SUCCESSFUL**.
 - **Security & Protocol v2 Posture:** Zero `P0` issues and zero security/crypto/power regressions across `2.0.3..HEAD`.

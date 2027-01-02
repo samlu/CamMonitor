@@ -2028,7 +2028,7 @@ function wireEvents() {
     resetHudAutoHide();
   });
   $("follow-mode-unfollow-btn").addEventListener("click", () => {
-    dispatchFollowModeCommands(followModeMachine.untrackManual());
+    dispatchFollowModeCommands(followModeMachine.untrackManual(performance.now()));
     renderFollowModeUi();
     renderFollowModeOverlay();
     resetHudAutoHide();
@@ -2046,7 +2046,7 @@ function wireEvents() {
     const ny = (e.clientY - rect.top) / rect.height;
     const slopX = 12 / rect.width;
     const slopY = 12 / rect.height;
-    const res = followModeMachine.onOverlayTap(nx, ny, slopX, slopY);
+    const res = followModeMachine.onOverlayTap(nx, ny, slopX, slopY, performance.now());
     if (!res.consumed) return;
     e.stopPropagation();
     try {

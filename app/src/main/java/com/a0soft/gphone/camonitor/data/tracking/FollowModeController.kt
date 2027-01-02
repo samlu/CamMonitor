@@ -182,7 +182,7 @@ class FollowModeController(
     fun untrackManual() {
         val commands = synchronized(stateLock) {
             if (isDisposed) return
-            val cmds = stateMachine.untrackManual()
+            val cmds = stateMachine.untrackManual(clockMs())
             publishStateLocked()
             cmds
         }

@@ -657,7 +657,7 @@ export function createFollowModeStateMachine(opts = {}) {
     return commands;
   }
 
-  function untrackManual() {
+  function untrackManual(nowMs = null) {
     if (
       uiState.phase !== FollowModePhase.TRACKING &&
       uiState.phase !== FollowModePhase.LOST_GRACE &&
@@ -669,7 +669,11 @@ export function createFollowModeStateMachine(opts = {}) {
     clearLostAndReturnTimers();
     noticeExpiresAtMs = null;
     const visible = lastTracks
-      .filter((t) => matchesClassFilter(uiState.classFilter, t.label))
+      .filter(
+        (t) =>
+          matchesClassFilter(uiState.classFilter, t.label) &&
+          (nowMs === null || nowMs - t.lastSeenMs <= TRACKER_DEFAULTS.unselectedPersistenceMs)
+      )
       .map((t) => ({ ...t, isLocked: false }));
     uiState = {
       ...uiState,
@@ -880,7 +884,7 @@ export function createFollowModeStateMachine(opts = {}) {
       return commands;
     },
     onTick,
-    onOverlayTap(nx, ny, slopX, slopY) {
+    onOverlayTap(nx, ny, slopX, slopY, nowMs = null) {
       if (uiState.phase === FollowModePhase.SELECTING) {
         const hit = tracker.hitTest(uiState.visibleObjects, nx, ny, slopX, slopY);
         if (!hit) return { consumed: false, commands: [] };
@@ -908,7 +912,7 @@ export function createFollowModeStateMachine(opts = {}) {
         if (!hit || hit.trackId !== uiState.followModeId) {
           return { consumed: false, commands: [] };
         }
-        return { consumed: true, commands: untrackManual() };
+        return { consumed: true, commands: untrackManual(nowMs) };
       }
       return { consumed: false, commands: [] };
     },

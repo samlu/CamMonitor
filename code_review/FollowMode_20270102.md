@@ -3,7 +3,7 @@
 - **Feature Branch:** `feat/follow-mode`
 - **Target Repo:** `CamMonitor` (Android Viewer + Web Viewer evaluation)
 - **Dependency Prerequisite:** Existing `Om7Ctl` remote gimbal control (`io.github.samlu:om7lib:1.0.1` + Protocol v2 DataChannel commands `GIMBAL_MOVE`, `GIMBAL_STOP`, `GIMBAL_GO_HOME`, `GIMBAL_RECENTER`, `GIMBAL_STATUS`)
-- **Status:** Phase 1 (Android Viewer) Implemented & Hardware-Verified (Pixel 10 Pro + Pixel 6 Pro + OM7); Phase 2 (Web Viewer) Implemented & Unit-Tested (awaiting browser live test)
+- **Status:** Phase 1 (Android Viewer) & Phase 2 (Web Viewer) Implemented, Code-Reviewed & Verified (`114f42c`, GitHub Pages live)
 
 ## Requirements
 - Runs **strictly on Viewer devices (`PB`)** — Camera device (`PA`) is often an older phone without enough RAM/CPU to run ML inference.
@@ -119,7 +119,7 @@ stateDiagram-v2
 **Verdict: YES — Web Viewer FollowMode is technically feasible and works well, with 3 explicit trade-offs.**
 
 #### How It Works on Web
-- **`@mediapipe/tasks-vision`** (Apache 2.0, compiled C++/WebAssembly + SIMD + optional WebGL/GPU delegate) consumes the existing `<video id="remote-video">` element directly via `detector.detectForVideo(videoEl, performance.now())`.
+- **`@mediapipe/tasks-vision`** (Apache 2.0, compiled C++/WebAssembly + SIMD) runs with `RunningMode: "IMAGE"` on a `<= 320 px` rotated offscreen `<canvas>` (`detector.detect(offscreenCanvas)`), matching Android's orientation handling consistently across browsers.
 - Runs **100% client-side in the browser** — zero video frames leave the user's device; emits the exact same `activeSession.moveGimbal(yaw, pitch, speed)` / `stopGimbal()` commands.
 - Uses the **exact same `efficientdet_lite0_int8.tflite` model** and a mirrored pure-JS `docs/viewer/src/tracker.js` (IoU tracker + PD servo controller), unit-tested in `node --test`.
 - **Expected performance:**

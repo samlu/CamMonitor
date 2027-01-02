@@ -350,7 +350,7 @@ class FollowModeStateMachine(
                 if (hit.trackId != uiState.followModeId) {
                     return false to emptyList()
                 }
-                true to untrackManual()
+                true to untrackManual(nowMs)
             }
 
             else -> false to emptyList()
@@ -361,7 +361,7 @@ class FollowModeStateMachine(
      * Manual untrack (tapping active box or status pill button).
      * Never arms the 15s lost-target auto-return timer.
      */
-    fun untrackManual(): List<FollowModeCommand> {
+    fun untrackManual(nowMs: Long? = null): List<FollowModeCommand> {
         if (uiState.phase !in setOf(
                 FollowModePhase.TRACKING,
                 FollowModePhase.LOST_GRACE,
@@ -374,7 +374,10 @@ class FollowModeStateMachine(
         clearLostAndReturnTimers()
         noticeExpiresAtMs = null
         val visible = lastTracks
-            .filter { uiState.classFilter.matches(it.label) }
+            .filter {
+                uiState.classFilter.matches(it.label) &&
+                    (nowMs == null || nowMs - it.lastSeenMs <= tracker.unselectedPersistenceMs)
+            }
             .map { it.copy(isLocked = false) }
         uiState = uiState.copy(
             phase = FollowModePhase.SELECTING,

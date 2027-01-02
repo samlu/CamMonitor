@@ -71,11 +71,14 @@ test("docs/viewer/src/config.js, index.html CSP/SRI/Referrer, and sw.js are sync
     "jsQR.js SRI hash mismatch in index.html"
   );
 
-  // Verify vendored MediaPipe binary asset SHA-256 hashes match vendor/VERSIONS.txt
+  // Verify vendored MediaPipe asset SHA-256 hashes (binary + JS) match vendor/VERSIONS.txt
   const versionsTxt = fs.readFileSync(path.join(REPO_ROOT, "docs", "viewer", "vendor", "VERSIONS.txt"), "utf8");
   for (const rel of [
     "efficientdet_lite0_int8.tflite",
+    "vision_bundle.mjs",
+    "wasm/vision_wasm_internal.js",
     "wasm/vision_wasm_internal.wasm",
+    "wasm/vision_wasm_nosimd_internal.js",
     "wasm/vision_wasm_nosimd_internal.wasm"
   ]) {
     const bytes = fs.readFileSync(path.join(REPO_ROOT, "docs", "viewer", "vendor", "mediapipe", rel));

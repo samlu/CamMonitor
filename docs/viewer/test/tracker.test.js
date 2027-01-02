@@ -261,7 +261,8 @@ test("state machine handles lost-target 15s GoHome/Recenter, manual untrack, and
   assert.equal(smCenter.getState().pauseReason, FollowModePauseReason.HANDLE_ACTIVE);
   smCenter.onGimbalStatus(connectedStatus({ handleActive: false }), 17200);
   assert.equal(smCenter.getState().phase, FollowModePhase.TRACKING);
-  assert.deepEqual(smCenter.untrackManual(), [{ type: "STOP" }]);
+  assert.deepEqual(smCenter.untrackManual(18000), [{ type: "STOP" }]);
+  assert.deepEqual(smCenter.getState().visibleObjects, []);
   assert.deepEqual(smCenter.onTick(40000), []);
   smCenter.onGimbalStatus(connectedStatus({ available: false }), 41000);
   assert.equal(smCenter.getState().phase, FollowModePhase.OFF);
