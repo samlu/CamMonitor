@@ -203,7 +203,7 @@ export function renderWebConfigJs(cfg) {
 
 export function buildExpectedConnectSrc(cfg) {
   const origins = cfg.signaling.brokers.map((b) => `wss://${b.host.trim().toLowerCase()}:${b.wssPort}`);
-  return Array.from(new Set(origins)).join(" ");
+  return ["'self'", ...Array.from(new Set(origins))].join(" ");
 }
 
 export function updateIndexHtmlCsp(htmlContent, cfg) {

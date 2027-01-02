@@ -44,6 +44,10 @@ test("docs/viewer/src/config.js, index.html CSP/SRI/Referrer, and sw.js are sync
     actualHtml.includes("script-src 'self' 'wasm-unsafe-eval'"),
     "CSP must allow 'wasm-unsafe-eval' for client-side MediaPipe WASM without allowing JS eval"
   );
+  assert.ok(
+    actualHtml.includes("connect-src 'self' "),
+    "CSP connect-src must include 'self' so same-origin MediaPipe WASM and model fetches succeed"
+  );
   assert.ok(actualHtml.includes("base-uri 'self'"), "CSP must include base-uri 'self'");
   assert.ok(actualHtml.includes("form-action 'self'"), "CSP must include form-action 'self'");
   assert.ok(actualHtml.includes("object-src 'none'"), "CSP must include object-src 'none'");
