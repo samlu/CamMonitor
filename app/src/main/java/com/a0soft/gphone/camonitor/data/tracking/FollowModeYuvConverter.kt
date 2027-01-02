@@ -8,7 +8,7 @@ import kotlin.math.roundToInt
  * Pure-Kotlin BT.601 I420 -> downscaled upright ARGB_8888 converter.
  * Uses absolute [ByteBuffer.get] indexing so source plane positions are never mutated.
  */
-object ActiveTrackYuvConverter {
+object FollowModeYuvConverter {
     const val DEFAULT_MAX_DIMENSION = 320
 
     fun computeScaledDimensions(

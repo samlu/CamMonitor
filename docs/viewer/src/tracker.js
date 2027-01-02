@@ -1,5 +1,5 @@
 /**
- * Pure-JS ActiveTrack engine mirrored 1:1 with Android Phase 1:
+ * Pure-JS FollowMode engine mirrored 1:1 with Android Phase 1:
  * - Multi-object IoU + centroid tracker with damped linear velocity & EMA smoothing
  * - Hardware-tuned damped PD servo with exact om7lib deadzone-quadratic pre-compensation
  * - Lifecycle state machine (OFF / INITIALIZING / SELECTING / TRACKING / LOST_GRACE / PAUSED)
@@ -22,12 +22,12 @@ export const SUBJECT_LABELS = Object.freeze(
   ])
 );
 
-export const ActiveTrackClassFilter = Object.freeze({
+export const FollowModeClassFilter = Object.freeze({
   SUBJECTS_ONLY: "SUBJECTS_ONLY",
   ALL_OBJECTS: "ALL_OBJECTS"
 });
 
-export const ActiveTrackPhase = Object.freeze({
+export const FollowModePhase = Object.freeze({
   OFF: "OFF",
   INITIALIZING: "INITIALIZING",
   SELECTING: "SELECTING",
@@ -36,7 +36,7 @@ export const ActiveTrackPhase = Object.freeze({
   PAUSED: "PAUSED"
 });
 
-export const ActiveTrackPauseReason = Object.freeze({
+export const FollowModePauseReason = Object.freeze({
   NONE: "NONE",
   HANDLE_ACTIVE: "HANDLE_ACTIVE",
   BUSY: "BUSY",
@@ -44,7 +44,7 @@ export const ActiveTrackPauseReason = Object.freeze({
   OFFLINE: "OFFLINE"
 });
 
-export const ActiveTrackNotice = Object.freeze({
+export const FollowModeNotice = Object.freeze({
   NONE: "NONE",
   TARGET_LOST: "TARGET_LOST",
   RETURNING_HOME: "RETURNING_HOME",
@@ -108,7 +108,7 @@ export function normalizeLabel(label) {
 export function matchesClassFilter(filter, label) {
   const normalized = normalizeLabel(label);
   if (!normalized) return false;
-  if (filter === ActiveTrackClassFilter.ALL_OBJECTS) return true;
+  if (filter === FollowModeClassFilter.ALL_OBJECTS) return true;
   return SUBJECT_LABELS.has(normalized);
 }
 
@@ -226,7 +226,7 @@ export function displayToCameraError(ex, ey, userRotationDeg = 0) {
   }
 }
 
-export function createActiveTrackTracker(opts = {}) {
+export function createFollowModeTracker(opts = {}) {
   const cfg = { ...TRACKER_DEFAULTS, ...opts };
   let nextTrackId = 1;
   const tracks = new Map();
@@ -415,7 +415,7 @@ export function createActiveTrackTracker(opts = {}) {
   };
 }
 
-export function createActiveTrackServo(opts = {}) {
+export function createFollowModeServo(opts = {}) {
   const cfg = { ...SERVO_DEFAULTS, ...opts };
   let lastUpdateMs = null;
   let lastStopMs = null;
@@ -535,19 +535,19 @@ function createDefaultGimbalStatus() {
   };
 }
 
-export function createActiveTrackStateMachine(opts = {}) {
+export function createFollowModeStateMachine(opts = {}) {
   const cfg = { ...STATE_DEFAULTS, ...opts };
-  const tracker = opts.tracker || createActiveTrackTracker();
-  const servo = opts.servo || createActiveTrackServo();
+  const tracker = opts.tracker || createFollowModeTracker();
+  const servo = opts.servo || createFollowModeServo();
 
   let uiState = {
-    phase: ActiveTrackPhase.OFF,
-    classFilter: ActiveTrackClassFilter.SUBJECTS_ONLY,
+    phase: FollowModePhase.OFF,
+    classFilter: FollowModeClassFilter.SUBJECTS_ONLY,
     visibleObjects: [],
-    activeTrackId: null,
+    followModeId: null,
     activeLabel: null,
-    pauseReason: ActiveTrackPauseReason.NONE,
-    notice: ActiveTrackNotice.NONE
+    pauseReason: FollowModePauseReason.NONE,
+    notice: FollowModeNotice.NONE
   };
 
   let lastGimbalStatus = createDefaultGimbalStatus();
@@ -558,11 +558,11 @@ export function createActiveTrackStateMachine(opts = {}) {
   let noticeExpiresAtMs = null;
 
   function derivePauseReason(status) {
-    if (!status || status.state !== "CONNECTED") return ActiveTrackPauseReason.OFFLINE;
-    if (status.asleep) return ActiveTrackPauseReason.ASLEEP;
-    if (status.handleActive) return ActiveTrackPauseReason.HANDLE_ACTIVE;
-    if (status.busy) return ActiveTrackPauseReason.BUSY;
-    return ActiveTrackPauseReason.NONE;
+    if (!status || status.state !== "CONNECTED") return FollowModePauseReason.OFFLINE;
+    if (status.asleep) return FollowModePauseReason.ASLEEP;
+    if (status.handleActive) return FollowModePauseReason.HANDLE_ACTIVE;
+    if (status.busy) return FollowModePauseReason.BUSY;
+    return FollowModePauseReason.NONE;
   }
 
   function clearLostAndReturnTimers() {
@@ -572,9 +572,9 @@ export function createActiveTrackStateMachine(opts = {}) {
   }
 
   function checkNoticeExpiry(nowMs) {
-    if (noticeExpiresAtMs !== null && nowMs >= noticeExpiresAtMs && uiState.notice !== ActiveTrackNotice.NONE) {
+    if (noticeExpiresAtMs !== null && nowMs >= noticeExpiresAtMs && uiState.notice !== FollowModeNotice.NONE) {
       noticeExpiresAtMs = null;
-      uiState = { ...uiState, notice: ActiveTrackNotice.NONE };
+      uiState = { ...uiState, notice: FollowModeNotice.NONE };
     }
   }
 
@@ -592,38 +592,38 @@ export function createActiveTrackStateMachine(opts = {}) {
       .map((t) => ({ ...t, isLocked: false }));
     uiState = {
       ...uiState,
-      phase: ActiveTrackPhase.SELECTING,
+      phase: FollowModePhase.SELECTING,
       visibleObjects: visible,
-      activeTrackId: null,
+      followModeId: null,
       activeLabel: null,
       pauseReason: derivePauseReason(lastGimbalStatus),
-      notice: ActiveTrackNotice.TARGET_LOST
+      notice: FollowModeNotice.TARGET_LOST
     };
     noticeExpiresAtMs = nowMs + cfg.noticeDurationMs;
   }
 
   function turnOff(sendStop = true) {
-    const wasActive = uiState.phase !== ActiveTrackPhase.OFF;
+    const wasActive = uiState.phase !== FollowModePhase.OFF;
     tracker.reset();
     servo.reset();
     lastTracks = [];
     clearLostAndReturnTimers();
     noticeExpiresAtMs = null;
     uiState = {
-      phase: ActiveTrackPhase.OFF,
+      phase: FollowModePhase.OFF,
       classFilter: uiState.classFilter,
       visibleObjects: [],
-      activeTrackId: null,
+      followModeId: null,
       activeLabel: null,
-      pauseReason: ActiveTrackPauseReason.NONE,
-      notice: ActiveTrackNotice.NONE
+      pauseReason: FollowModePauseReason.NONE,
+      notice: FollowModeNotice.NONE
     };
     return wasActive && sendStop ? [{ type: "STOP" }] : [];
   }
 
   function onTick(nowMs) {
     const commands = [];
-    if (uiState.phase === ActiveTrackPhase.LOST_GRACE) {
+    if (uiState.phase === FollowModePhase.LOST_GRACE) {
       if (lostSinceMs === null) lostSinceMs = nowMs;
       const elapsed = nowMs - lostSinceMs;
       if (elapsed >= cfg.lostStopDelayMs && !lostStopSent) {
@@ -638,16 +638,16 @@ export function createActiveTrackStateMachine(opts = {}) {
           commands.push({ type: "STOP" });
         }
       }
-    } else if (uiState.phase === ActiveTrackPhase.SELECTING) {
+    } else if (uiState.phase === FollowModePhase.SELECTING) {
       if (autoReturnDeadlineMs !== null && nowMs >= autoReturnDeadlineMs) {
         autoReturnDeadlineMs = null;
-        if (derivePauseReason(lastGimbalStatus) === ActiveTrackPauseReason.NONE) {
+        if (derivePauseReason(lastGimbalStatus) === FollowModePauseReason.NONE) {
           if (lastGimbalStatus.hasHome) {
             commands.push({ type: "GO_HOME" });
-            uiState = { ...uiState, notice: ActiveTrackNotice.RETURNING_HOME };
+            uiState = { ...uiState, notice: FollowModeNotice.RETURNING_HOME };
           } else {
             commands.push({ type: "RECENTER" });
-            uiState = { ...uiState, notice: ActiveTrackNotice.RETURNING_CENTER };
+            uiState = { ...uiState, notice: FollowModeNotice.RETURNING_CENTER };
           }
           noticeExpiresAtMs = nowMs + cfg.noticeDurationMs;
         }
@@ -659,9 +659,9 @@ export function createActiveTrackStateMachine(opts = {}) {
 
   function untrackManual() {
     if (
-      uiState.phase !== ActiveTrackPhase.TRACKING &&
-      uiState.phase !== ActiveTrackPhase.LOST_GRACE &&
-      uiState.phase !== ActiveTrackPhase.PAUSED
+      uiState.phase !== FollowModePhase.TRACKING &&
+      uiState.phase !== FollowModePhase.LOST_GRACE &&
+      uiState.phase !== FollowModePhase.PAUSED
     ) {
       return [];
     }
@@ -673,12 +673,12 @@ export function createActiveTrackStateMachine(opts = {}) {
       .map((t) => ({ ...t, isLocked: false }));
     uiState = {
       ...uiState,
-      phase: ActiveTrackPhase.SELECTING,
+      phase: FollowModePhase.SELECTING,
       visibleObjects: visible,
-      activeTrackId: null,
+      followModeId: null,
       activeLabel: null,
       pauseReason: derivePauseReason(lastGimbalStatus),
-      notice: ActiveTrackNotice.NONE
+      notice: FollowModeNotice.NONE
     };
     return [{ type: "STOP" }];
   }
@@ -698,44 +698,44 @@ export function createActiveTrackStateMachine(opts = {}) {
       clearLostAndReturnTimers();
       noticeExpiresAtMs = null;
       uiState = {
-        phase: ActiveTrackPhase.INITIALIZING,
+        phase: FollowModePhase.INITIALIZING,
         classFilter: uiState.classFilter,
         visibleObjects: [],
-        activeTrackId: null,
+        followModeId: null,
         activeLabel: null,
-        pauseReason: ActiveTrackPauseReason.NONE,
-        notice: ActiveTrackNotice.NONE
+        pauseReason: FollowModePauseReason.NONE,
+        notice: FollowModeNotice.NONE
       };
       return [];
     },
     onDetectorReady() {
-      if (uiState.phase !== ActiveTrackPhase.INITIALIZING) return [];
+      if (uiState.phase !== FollowModePhase.INITIALIZING) return [];
       uiState = {
         ...uiState,
-        phase: ActiveTrackPhase.SELECTING,
+        phase: FollowModePhase.SELECTING,
         visibleObjects: [],
-        activeTrackId: null,
+        followModeId: null,
         activeLabel: null,
         pauseReason: derivePauseReason(lastGimbalStatus),
-        notice: ActiveTrackNotice.NONE
+        notice: FollowModeNotice.NONE
       };
       noticeExpiresAtMs = null;
       return [];
     },
     onDetectorFailed(nowMs) {
-      if (uiState.phase === ActiveTrackPhase.OFF) return [];
+      if (uiState.phase === FollowModePhase.OFF) return [];
       tracker.reset();
       servo.reset();
       lastTracks = [];
       clearLostAndReturnTimers();
       uiState = {
         ...uiState,
-        phase: ActiveTrackPhase.OFF,
+        phase: FollowModePhase.OFF,
         visibleObjects: [],
-        activeTrackId: null,
+        followModeId: null,
         activeLabel: null,
-        pauseReason: ActiveTrackPauseReason.NONE,
-        notice: ActiveTrackNotice.INIT_FAILED
+        pauseReason: FollowModePauseReason.NONE,
+        notice: FollowModeNotice.INIT_FAILED
       };
       noticeExpiresAtMs = nowMs + cfg.noticeDurationMs;
       return [];
@@ -744,14 +744,14 @@ export function createActiveTrackStateMachine(opts = {}) {
     setClassFilter(filter) {
       if (uiState.classFilter === filter) return;
       const visible =
-        uiState.phase === ActiveTrackPhase.SELECTING
+        uiState.phase === FollowModePhase.SELECTING
           ? lastTracks.filter((t) => matchesClassFilter(filter, t.label))
           : uiState.visibleObjects;
       uiState = { ...uiState, classFilter: filter, visibleObjects: visible };
     },
     onGimbalStatus(status, nowMs) {
       lastGimbalStatus = status || createDefaultGimbalStatus();
-      if (uiState.phase === ActiveTrackPhase.OFF) return [];
+      if (uiState.phase === FollowModePhase.OFF) return [];
       if (!lastGimbalStatus.available) {
         return turnOff(false);
       }
@@ -760,28 +760,28 @@ export function createActiveTrackStateMachine(opts = {}) {
       const commands = [];
 
       if (
-        uiState.phase === ActiveTrackPhase.TRACKING ||
-        uiState.phase === ActiveTrackPhase.LOST_GRACE
+        uiState.phase === FollowModePhase.TRACKING ||
+        uiState.phase === FollowModePhase.LOST_GRACE
       ) {
-        if (blocker !== ActiveTrackPauseReason.NONE) {
+        if (blocker !== FollowModePauseReason.NONE) {
           servo.reset();
           commands.push({ type: "STOP" });
-          uiState = { ...uiState, phase: ActiveTrackPhase.PAUSED, pauseReason: blocker };
+          uiState = { ...uiState, phase: FollowModePhase.PAUSED, pauseReason: blocker };
         }
-      } else if (uiState.phase === ActiveTrackPhase.PAUSED) {
-        if (blocker === ActiveTrackPauseReason.NONE) {
+      } else if (uiState.phase === FollowModePhase.PAUSED) {
+        if (blocker === FollowModePauseReason.NONE) {
           servo.reset();
           const nextPhase =
-            uiState.activeTrackId === null
-              ? ActiveTrackPhase.SELECTING
+            uiState.followModeId === null
+              ? FollowModePhase.SELECTING
               : lostSinceMs !== null
-              ? ActiveTrackPhase.LOST_GRACE
-              : ActiveTrackPhase.TRACKING;
-          uiState = { ...uiState, phase: nextPhase, pauseReason: ActiveTrackPauseReason.NONE };
+              ? FollowModePhase.LOST_GRACE
+              : FollowModePhase.TRACKING;
+          uiState = { ...uiState, phase: nextPhase, pauseReason: FollowModePauseReason.NONE };
         } else {
           uiState = { ...uiState, pauseReason: blocker };
         }
-      } else if (uiState.phase === ActiveTrackPhase.SELECTING) {
+      } else if (uiState.phase === FollowModePhase.SELECTING) {
         uiState = { ...uiState, pauseReason: blocker };
       }
 
@@ -790,19 +790,19 @@ export function createActiveTrackStateMachine(opts = {}) {
     },
     onDetections(detections, userRotationDeg, nowMs) {
       const phase = uiState.phase;
-      if (phase === ActiveTrackPhase.OFF || phase === ActiveTrackPhase.INITIALIZING) {
+      if (phase === FollowModePhase.OFF || phase === FollowModePhase.INITIALIZING) {
         return [];
       }
 
-      const lockedId = uiState.activeTrackId;
+      const lockedId = uiState.followModeId;
       lastTracks = tracker.update(detections, nowMs, uiState.classFilter, lockedId);
       const commands = [];
 
-      if (phase === ActiveTrackPhase.SELECTING) {
+      if (phase === FollowModePhase.SELECTING) {
         const visible = lastTracks.filter((t) => matchesClassFilter(uiState.classFilter, t.label));
-        uiState = { ...uiState, visibleObjects: visible, activeTrackId: null, activeLabel: null };
+        uiState = { ...uiState, visibleObjects: visible, followModeId: null, activeLabel: null };
         commands.push(...onTick(nowMs));
-      } else if (phase === ActiveTrackPhase.TRACKING) {
+      } else if (phase === FollowModePhase.TRACKING) {
         const locked = lockedId !== null ? lastTracks.find((t) => t.trackId === lockedId) : null;
         if (locked && locked.lastSeenMs === nowMs) {
           lostSinceMs = null;
@@ -819,7 +819,7 @@ export function createActiveTrackStateMachine(opts = {}) {
           lostStopSent = false;
           uiState = {
             ...uiState,
-            phase: ActiveTrackPhase.LOST_GRACE,
+            phase: FollowModePhase.LOST_GRACE,
             visibleObjects: [{ ...locked, isLocked: true }]
           };
           commands.push(...onTick(nowMs));
@@ -827,7 +827,7 @@ export function createActiveTrackStateMachine(opts = {}) {
           transitionToLostSelecting(nowMs, nowMs);
           commands.push({ type: "STOP" });
         }
-      } else if (phase === ActiveTrackPhase.LOST_GRACE) {
+      } else if (phase === FollowModePhase.LOST_GRACE) {
         const locked = lockedId !== null ? lastTracks.find((t) => t.trackId === lockedId) : null;
         if (locked && locked.lastSeenMs === nowMs) {
           lostSinceMs = null;
@@ -836,10 +836,10 @@ export function createActiveTrackStateMachine(opts = {}) {
           noticeExpiresAtMs = null;
           uiState = {
             ...uiState,
-            phase: ActiveTrackPhase.TRACKING,
+            phase: FollowModePhase.TRACKING,
             visibleObjects: [{ ...locked, isLocked: true }],
             activeLabel: locked.label,
-            notice: ActiveTrackNotice.NONE
+            notice: FollowModeNotice.NONE
           };
           const cmd = servo.computeCommand(locked.box, locked.label, userRotationDeg, nowMs);
           if (cmd) commands.push(cmd);
@@ -849,7 +849,7 @@ export function createActiveTrackStateMachine(opts = {}) {
           }
           commands.push(...onTick(nowMs));
         }
-      } else if (phase === ActiveTrackPhase.PAUSED) {
+      } else if (phase === FollowModePhase.PAUSED) {
         const locked = lockedId !== null ? lastTracks.find((t) => t.trackId === lockedId) : null;
         if (locked) {
           if (locked.lastSeenMs === nowMs) {
@@ -863,9 +863,9 @@ export function createActiveTrackStateMachine(opts = {}) {
           clearLostAndReturnTimers();
           uiState = {
             ...uiState,
-            phase: ActiveTrackPhase.SELECTING,
+            phase: FollowModePhase.SELECTING,
             visibleObjects: lastTracks.filter((t) => matchesClassFilter(uiState.classFilter, t.label)),
-            activeTrackId: null,
+            followModeId: null,
             activeLabel: null
           };
         } else {
@@ -881,7 +881,7 @@ export function createActiveTrackStateMachine(opts = {}) {
     },
     onTick,
     onOverlayTap(nx, ny, slopX, slopY) {
-      if (uiState.phase === ActiveTrackPhase.SELECTING) {
+      if (uiState.phase === FollowModePhase.SELECTING) {
         const hit = tracker.hitTest(uiState.visibleObjects, nx, ny, slopX, slopY);
         if (!hit) return { consumed: false, commands: [] };
         clearLostAndReturnTimers();
@@ -890,22 +890,22 @@ export function createActiveTrackStateMachine(opts = {}) {
         const blocker = derivePauseReason(lastGimbalStatus);
         uiState = {
           ...uiState,
-          phase: blocker === ActiveTrackPauseReason.NONE ? ActiveTrackPhase.TRACKING : ActiveTrackPhase.PAUSED,
+          phase: blocker === FollowModePauseReason.NONE ? FollowModePhase.TRACKING : FollowModePhase.PAUSED,
           visibleObjects: [{ ...hit, isLocked: true }],
-          activeTrackId: hit.trackId,
+          followModeId: hit.trackId,
           activeLabel: hit.label,
           pauseReason: blocker,
-          notice: ActiveTrackNotice.NONE
+          notice: FollowModeNotice.NONE
         };
         return { consumed: true, commands: [] };
       }
       if (
-        uiState.phase === ActiveTrackPhase.TRACKING ||
-        uiState.phase === ActiveTrackPhase.LOST_GRACE ||
-        uiState.phase === ActiveTrackPhase.PAUSED
+        uiState.phase === FollowModePhase.TRACKING ||
+        uiState.phase === FollowModePhase.LOST_GRACE ||
+        uiState.phase === FollowModePhase.PAUSED
       ) {
         const hit = tracker.hitTest(uiState.visibleObjects, nx, ny, slopX, slopY);
-        if (!hit || hit.trackId !== uiState.activeTrackId) {
+        if (!hit || hit.trackId !== uiState.followModeId) {
           return { consumed: false, commands: [] };
         }
         return { consumed: true, commands: untrackManual() };

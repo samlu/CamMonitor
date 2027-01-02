@@ -117,15 +117,15 @@
   <div id="viewer-view" class="viewer-screen hidden">
     <div id="video-stage" class="video-stage">
       <video id="remote-video" autoplay playsinline muted></video>
-      <canvas id="active-track-canvas" class="active-track-canvas hidden" aria-hidden="true"></canvas>
+      <canvas id="follow-mode-canvas" class="follow-mode-canvas hidden" aria-hidden="true"></canvas>
     </div>
 
-    <div id="active-track-pill" class="active-track-pill hidden" role="status" aria-live="polite">
-      <span id="active-track-dot" class="active-track-dot" aria-hidden="true"></span>
-      <span id="active-track-status-text" class="active-track-status-text"></span>
-      <button id="active-track-filter-btn" class="active-track-chip hidden" type="button"></button>
-      <button id="active-track-untrack-btn" class="active-track-text-btn hidden" type="button" data-i18n="active_track_untrack">Untrack</button>
-      <button id="active-track-close-btn" class="active-track-close-btn" type="button" aria-label="Turn off ActiveTrack">×</button>
+    <div id="follow-mode-pill" class="follow-mode-pill hidden" role="status" aria-live="polite">
+      <span id="follow-mode-dot" class="follow-mode-dot" aria-hidden="true"></span>
+      <span id="follow-mode-status-text" class="follow-mode-status-text"></span>
+      <button id="follow-mode-filter-btn" class="follow-mode-chip hidden" type="button"></button>
+      <button id="follow-mode-unfollow-btn" class="follow-mode-text-btn hidden" type="button" data-i18n="follow_mode_unfollow">Unfollow</button>
+      <button id="follow-mode-close-btn" class="follow-mode-close-btn" type="button" aria-label="Turn off Follow Mode">×</button>
     </div>
 
     <div id="floating-battery" class="floating-battery hidden">📷 --%</div>
@@ -152,7 +152,7 @@
         <button id="ctrl-rotate-btn" class="ctrl-btn" type="button">⟳ <span data-i18n="ctrl_rotate">Rotate</span></button>
         <button id="ctrl-fit-btn" class="ctrl-btn" type="button">⛶ <span id="ctrl-fit-label">Fit</span></button>
         <button id="ctrl-gimbal-btn" class="ctrl-btn hidden" type="button" aria-label="Gimbal">🕹 <span data-i18n="gimbal_btn">Gimbal</span></button>
-        <button id="ctrl-active-track-btn" class="ctrl-btn hidden" type="button" aria-label="ActiveTrack">◎ <span data-i18n="active_track_btn">Track</span></button>
+        <button id="ctrl-follow-mode-btn" class="ctrl-btn hidden" type="button" aria-label="Follow Mode">◎ <span data-i18n="follow_mode_btn">Follow</span></button>
         <button id="ctrl-ptt-btn" class="ptt-btn" type="button">🎙️ <span id="ctrl-ptt-label">Hold to Talk</span></button>
         <button id="ctrl-fullscreen-btn" class="ctrl-btn" type="button">⛶ <span data-i18n="ctrl_fullscreen">Fullscreen</span></button>
       </div>

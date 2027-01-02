@@ -70,7 +70,7 @@ data class TrackedObject(
     val isLocked: Boolean = false
 )
 
-enum class ActiveTrackClassFilter {
+enum class FollowModeClassFilter {
     SUBJECTS_ONLY,
     ALL_OBJECTS;
 
@@ -99,7 +99,7 @@ enum class ActiveTrackClassFilter {
     }
 }
 
-enum class ActiveTrackPhase {
+enum class FollowModePhase {
     OFF,
     INITIALIZING,
     SELECTING,
@@ -108,7 +108,7 @@ enum class ActiveTrackPhase {
     PAUSED
 }
 
-enum class ActiveTrackPauseReason {
+enum class FollowModePauseReason {
     NONE,
     HANDLE_ACTIVE,
     BUSY,
@@ -116,7 +116,7 @@ enum class ActiveTrackPauseReason {
     OFFLINE
 }
 
-enum class ActiveTrackNotice {
+enum class FollowModeNotice {
     NONE,
     TARGET_LOST,
     RETURNING_HOME,
@@ -124,26 +124,26 @@ enum class ActiveTrackNotice {
     INIT_FAILED
 }
 
-data class ActiveTrackUiState(
-    val phase: ActiveTrackPhase = ActiveTrackPhase.OFF,
-    val classFilter: ActiveTrackClassFilter = ActiveTrackClassFilter.SUBJECTS_ONLY,
+data class FollowModeUiState(
+    val phase: FollowModePhase = FollowModePhase.OFF,
+    val classFilter: FollowModeClassFilter = FollowModeClassFilter.SUBJECTS_ONLY,
     val visibleObjects: List<TrackedObject> = emptyList(),
-    val activeTrackId: Int? = null,
+    val followModeId: Int? = null,
     val activeLabel: String? = null,
-    val pauseReason: ActiveTrackPauseReason = ActiveTrackPauseReason.NONE,
-    val notice: ActiveTrackNotice = ActiveTrackNotice.NONE
+    val pauseReason: FollowModePauseReason = FollowModePauseReason.NONE,
+    val notice: FollowModeNotice = FollowModeNotice.NONE
 ) {
-    val isEnabled: Boolean get() = phase != ActiveTrackPhase.OFF
+    val isEnabled: Boolean get() = phase != FollowModePhase.OFF
 }
 
-sealed interface ActiveTrackCommand {
+sealed interface FollowModeCommand {
     data class Move(
         val yaw: Float,
         val pitch: Float,
         val speed: GimbalSpeedPreset
-    ) : ActiveTrackCommand
+    ) : FollowModeCommand
 
-    data object Stop : ActiveTrackCommand
-    data object GoHome : ActiveTrackCommand
-    data object Recenter : ActiveTrackCommand
+    data object Stop : FollowModeCommand
+    data object GoHome : FollowModeCommand
+    data object Recenter : FollowModeCommand
 }

@@ -2,9 +2,9 @@ package com.a0soft.gphone.camonitor.tracking
 
 import android.graphics.Bitmap
 import com.a0soft.gphone.camonitor.data.model.ControlCommand
-import com.a0soft.gphone.camonitor.data.tracking.ActiveTrackController
-import com.a0soft.gphone.camonitor.data.tracking.ActiveTrackNotice
-import com.a0soft.gphone.camonitor.data.tracking.ActiveTrackPhase
+import com.a0soft.gphone.camonitor.data.tracking.FollowModeController
+import com.a0soft.gphone.camonitor.data.tracking.FollowModeNotice
+import com.a0soft.gphone.camonitor.data.tracking.FollowModePhase
 import com.a0soft.gphone.camonitor.data.tracking.ObjectDetectorBackend
 import com.a0soft.gphone.camonitor.data.tracking.RawDetection
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -22,7 +22,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
-class ActiveTrackControllerTest {
+class FollowModeControllerTest {
 
     private fun connectedStatus(available: Boolean = true) = ControlCommand.GimbalStatus(
         available = available,
@@ -77,7 +77,7 @@ class ActiveTrackControllerTest {
         val closeCount = AtomicInteger(0)
         val sentCommands = CopyOnWriteArrayList<ControlCommand>()
 
-        val controller = ActiveTrackController(
+        val controller = FollowModeController(
             context = null,
             onSendCommand = { sentCommands.add(it) },
             detectorFactory = { FakeDetector(closeCount) },
@@ -87,14 +87,14 @@ class ActiveTrackControllerTest {
 
         controller.turnOn(connectedStatus())
         scheduler.runCurrent()
-        assertEquals(ActiveTrackPhase.SELECTING, controller.uiState.value.phase)
+        assertEquals(FollowModePhase.SELECTING, controller.uiState.value.phase)
 
         val i420 = FakeI420Buffer()
         val racingBuffer = object : VideoFrame.Buffer {
             override fun getWidth(): Int = 4
             override fun getHeight(): Int = 4
             override fun toI420(): VideoFrame.I420Buffer {
-                // Simulate Main thread disposing ActiveTrack and cancelling scope before scope.launch runs
+                // Simulate Main thread disposing FollowMode and cancelling scope before scope.launch runs
                 controller.dispose()
                 scheduler.runCurrent()
                 return i420
@@ -129,7 +129,7 @@ class ActiveTrackControllerTest {
         val init2Completed = CountDownLatch(1)
         val factoryCalls = AtomicInteger(0)
 
-        val controller = ActiveTrackController(
+        val controller = FollowModeController(
             context = null,
             onSendCommand = {},
             detectorFactory = {
@@ -157,19 +157,19 @@ class ActiveTrackControllerTest {
 
             // Wait briefly for epoch 3 to publish SELECTING
             val deadline = System.currentTimeMillis() + 2_000L
-            while (controller.uiState.value.phase != ActiveTrackPhase.SELECTING &&
+            while (controller.uiState.value.phase != FollowModePhase.SELECTING &&
                 System.currentTimeMillis() < deadline
             ) {
                 Thread.sleep(10)
             }
-            assertEquals(ActiveTrackPhase.SELECTING, controller.uiState.value.phase)
+            assertEquals(FollowModePhase.SELECTING, controller.uiState.value.phase)
             assertTrue(controller.isTickLoopActiveForTest())
 
             // Release stale epoch 1 so its failure path runs while epoch 3 is active
             releaseInit1.countDown()
             Thread.sleep(150)
 
-            assertEquals(ActiveTrackPhase.SELECTING, controller.uiState.value.phase)
+            assertEquals(FollowModePhase.SELECTING, controller.uiState.value.phase)
             assertTrue("Stale initJob must not kill active epoch tickJob", controller.isTickLoopActiveForTest())
         } finally {
             controller.dispose()
@@ -181,7 +181,7 @@ class ActiveTrackControllerTest {
     fun `gimbal becoming unavailable during INITIALIZING cancels cleanly and stays OFF`() {
         val scheduler = TestCoroutineScheduler()
         val dispatcher = StandardTestDispatcher(scheduler)
-        val controller = ActiveTrackController(
+        val controller = FollowModeController(
             context = null,
             onSendCommand = {},
             detectorFactory = { FakeDetector() },
@@ -189,14 +189,14 @@ class ActiveTrackControllerTest {
         )
 
         controller.turnOn(connectedStatus(available = true))
-        assertEquals(ActiveTrackPhase.INITIALIZING, controller.uiState.value.phase)
+        assertEquals(FollowModePhase.INITIALIZING, controller.uiState.value.phase)
 
         controller.onGimbalStatus(connectedStatus(available = false))
-        assertEquals(ActiveTrackPhase.OFF, controller.uiState.value.phase)
+        assertEquals(FollowModePhase.OFF, controller.uiState.value.phase)
         assertFalse(controller.isTickLoopActiveForTest())
 
         scheduler.runCurrent()
-        assertEquals(ActiveTrackPhase.OFF, controller.uiState.value.phase)
+        assertEquals(FollowModePhase.OFF, controller.uiState.value.phase)
         assertFalse(controller.isTickLoopActiveForTest())
         controller.dispose()
     }
@@ -205,7 +205,7 @@ class ActiveTrackControllerTest {
     fun `detector init failure sets INIT_FAILED notice and stops tick loop`() {
         val scheduler = TestCoroutineScheduler()
         val dispatcher = StandardTestDispatcher(scheduler)
-        val controller = ActiveTrackController(
+        val controller = FollowModeController(
             context = null,
             onSendCommand = {},
             detectorFactory = { throw IllegalStateException("model missing") },
@@ -215,8 +215,8 @@ class ActiveTrackControllerTest {
         controller.turnOn(connectedStatus())
         scheduler.runCurrent()
 
-        assertEquals(ActiveTrackPhase.OFF, controller.uiState.value.phase)
-        assertEquals(ActiveTrackNotice.INIT_FAILED, controller.uiState.value.notice)
+        assertEquals(FollowModePhase.OFF, controller.uiState.value.phase)
+        assertEquals(FollowModeNotice.INIT_FAILED, controller.uiState.value.notice)
         assertFalse(controller.isTickLoopActiveForTest())
         controller.dispose()
     }

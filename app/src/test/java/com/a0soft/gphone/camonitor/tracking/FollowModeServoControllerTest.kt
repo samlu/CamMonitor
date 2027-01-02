@@ -1,8 +1,8 @@
 package com.a0soft.gphone.camonitor.tracking
 
 import com.a0soft.gphone.camonitor.data.model.GimbalSpeedPreset
-import com.a0soft.gphone.camonitor.data.tracking.ActiveTrackCommand
-import com.a0soft.gphone.camonitor.data.tracking.ActiveTrackServoController
+import com.a0soft.gphone.camonitor.data.tracking.FollowModeCommand
+import com.a0soft.gphone.camonitor.data.tracking.FollowModeServoController
 import com.a0soft.gphone.camonitor.data.tracking.NormalizedRect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -11,16 +11,16 @@ import org.junit.Test
 import kotlin.math.abs
 import kotlin.math.sign
 
-class ActiveTrackServoControllerTest {
+class FollowModeServoControllerTest {
 
     @Test
     fun `framingPoint uses 26 percent nose tip height for person and 50 percent for animals`() {
         val box = NormalizedRect(0.20f, 0.10f, 0.60f, 0.90f)
-        val (px, py) = ActiveTrackServoController.framingPoint(box, "person")
+        val (px, py) = FollowModeServoController.framingPoint(box, "person")
         assertEquals(0.40f, px, 0.001f)
         assertEquals(0.308f, py, 0.001f) // 0.10 + 0.80 * 0.26
 
-        val (dx, dy) = ActiveTrackServoController.framingPoint(box, "dog")
+        val (dx, dy) = FollowModeServoController.framingPoint(box, "dog")
         assertEquals(0.40f, dx, 0.001f)
         assertEquals(0.50f, dy, 0.001f)
     }
@@ -28,21 +28,21 @@ class ActiveTrackServoControllerTest {
     @Test
     fun `top clipped person smoothly boosts framing point up and drives MEDIUM upward tilt`() {
         val clipped = NormalizedRect(0.25f, 0.0f, 0.75f, 0.99f)
-        val (_, ty) = ActiveTrackServoController.framingPoint(clipped, "person")
+        val (_, ty) = FollowModeServoController.framingPoint(clipped, "person")
         assertTrue("Expected ty <= 0.15, got $ty", ty <= 0.15f)
 
-        val servo = ActiveTrackServoController(errorSmoothingAlpha = 1.0f)
+        val servo = FollowModeServoController(errorSmoothingAlpha = 1.0f)
         val cmd = servo.computeCommand(clipped, "person", 0, 1_000L)
-        assertTrue(cmd is ActiveTrackCommand.Move)
-        cmd as ActiveTrackCommand.Move
+        assertTrue(cmd is FollowModeCommand.Move)
+        cmd as FollowModeCommand.Move
         assertTrue("Expected positive upward pitch, got ${cmd.pitch}", cmd.pitch > 0f)
         assertEquals(GimbalSpeedPreset.MEDIUM, cmd.speed)
-        assertTrue(cmd.pitch <= ActiveTrackServoController.DEFAULT_MAX_COMMAND_OUTPUT)
+        assertTrue(cmd.pitch <= FollowModeServoController.DEFAULT_MAX_COMMAND_OUTPUT)
     }
 
     @Test
     fun `crouch down then stand up reverses tilt upward smoothly`() {
-        val servo = ActiveTrackServoController(errorSmoothingAlpha = 1.0f)
+        val servo = FollowModeServoController(errorSmoothingAlpha = 1.0f)
 
         val crouchCmd = servo.computeCommand(
             NormalizedRect(0.35f, 0.60f, 0.65f, 0.98f),
@@ -50,8 +50,8 @@ class ActiveTrackServoControllerTest {
             0,
             1_000L
         )
-        assertTrue(crouchCmd is ActiveTrackCommand.Move)
-        crouchCmd as ActiveTrackCommand.Move
+        assertTrue(crouchCmd is FollowModeCommand.Move)
+        crouchCmd as FollowModeCommand.Move
         assertTrue("Expected downward pitch on crouch, got ${crouchCmd.pitch}", crouchCmd.pitch < 0f)
 
         val standCmd = servo.computeCommand(
@@ -60,8 +60,8 @@ class ActiveTrackServoControllerTest {
             0,
             1_250L
         )
-        assertTrue(standCmd is ActiveTrackCommand.Move)
-        standCmd as ActiveTrackCommand.Move
+        assertTrue(standCmd is FollowModeCommand.Move)
+        standCmd as FollowModeCommand.Move
         assertTrue("Expected upward pitch on stand-up, got ${standCmd.pitch}", standCmd.pitch > 0f)
     }
 
@@ -70,45 +70,45 @@ class ActiveTrackServoControllerTest {
         val ex = 0.30f
         val ey = 0.10f
 
-        val (x0, y0) = ActiveTrackServoController.displayToCameraError(ex, ey, 0)
+        val (x0, y0) = FollowModeServoController.displayToCameraError(ex, ey, 0)
         assertEquals(0.30f, x0, 0.001f)
         assertEquals(0.10f, y0, 0.001f)
 
-        val (x90, y90) = ActiveTrackServoController.displayToCameraError(ex, ey, 90)
+        val (x90, y90) = FollowModeServoController.displayToCameraError(ex, ey, 90)
         assertEquals(-0.10f, x90, 0.001f)
         assertEquals(0.30f, y90, 0.001f)
 
-        val (x180, y180) = ActiveTrackServoController.displayToCameraError(ex, ey, 180)
+        val (x180, y180) = FollowModeServoController.displayToCameraError(ex, ey, 180)
         assertEquals(-0.30f, x180, 0.001f)
         assertEquals(-0.10f, y180, 0.001f)
 
-        val (x270, y270) = ActiveTrackServoController.displayToCameraError(ex, ey, 270)
+        val (x270, y270) = FollowModeServoController.displayToCameraError(ex, ey, 270)
         assertEquals(0.10f, x270, 0.001f)
         assertEquals(-0.30f, y270, 0.001f)
     }
 
     @Test
     fun `hysteresis deadband engages above 0_10, settles below 0_055, and sends Stop once`() {
-        val servo = ActiveTrackServoController(errorSmoothingAlpha = 1.0f, kd = 0f)
+        val servo = FollowModeServoController(errorSmoothingAlpha = 1.0f, kd = 0f)
 
         // Inside engage deadband (0.08 < 0.10) -> silent
         assertNull(servo.computeCommand(boxCenteredAt(0.58f, 0.50f), "dog", 0, 1_000L))
 
         // Outside engage deadband (0.20 > 0.10) -> Move right (positive yaw)
         val move1 = servo.computeCommand(boxCenteredAt(0.70f, 0.50f), "dog", 0, 1_125L)
-        assertTrue(move1 is ActiveTrackCommand.Move)
-        move1 as ActiveTrackCommand.Move
+        assertTrue(move1 is FollowModeCommand.Move)
+        move1 as FollowModeCommand.Move
         assertTrue(move1.yaw > 0f)
         assertEquals(0f, move1.pitch, 0.001f)
         assertEquals(GimbalSpeedPreset.MEDIUM, move1.speed)
 
         // Between settle (0.055) and engage (0.10): keeps moving
         val move2 = servo.computeCommand(boxCenteredAt(0.575f, 0.50f), "dog", 0, 1_250L)
-        assertTrue(move2 is ActiveTrackCommand.Move)
+        assertTrue(move2 is FollowModeCommand.Move)
 
         // Inside settle deadband (0.03 < 0.055): emits single Stop
         val stop = servo.computeCommand(boxCenteredAt(0.53f, 0.50f), "dog", 0, 1_375L)
-        assertEquals(ActiveTrackCommand.Stop, stop)
+        assertEquals(FollowModeCommand.Stop, stop)
 
         // Subsequent settled frames stay silent
         assertNull(servo.computeCommand(boxCenteredAt(0.52f, 0.50f), "dog", 0, 1_500L))
@@ -116,10 +116,10 @@ class ActiveTrackServoControllerTest {
 
     @Test
     fun `always uses MEDIUM speed and caps compensated output at 0_78`() {
-        val servo = ActiveTrackServoController(errorSmoothingAlpha = 1.0f)
+        val servo = FollowModeServoController(errorSmoothingAlpha = 1.0f)
         val cmd = servo.computeCommand(boxCenteredAt(0.95f, 0.10f), "dog", 0, 1_000L)
-        assertTrue(cmd is ActiveTrackCommand.Move)
-        cmd as ActiveTrackCommand.Move
+        assertTrue(cmd is FollowModeCommand.Move)
+        cmd as FollowModeCommand.Move
         assertEquals(GimbalSpeedPreset.MEDIUM, cmd.speed)
         assertTrue(abs(cmd.yaw) <= 0.78f)
         assertTrue(abs(cmd.pitch) <= 0.78f)
@@ -129,41 +129,41 @@ class ActiveTrackServoControllerTest {
 
     @Test
     fun `derivative braking never reverses command sign`() {
-        val servo = ActiveTrackServoController(errorSmoothingAlpha = 1.0f)
+        val servo = FollowModeServoController(errorSmoothingAlpha = 1.0f)
         // Start with large positive error (target high in frame)
         val first = servo.computeCommand(boxCenteredAt(0.50f, 0.10f), "dog", 0, 1_000L)
-        assertTrue(first is ActiveTrackCommand.Move && first.pitch > 0f)
+        assertTrue(first is FollowModeCommand.Move && first.pitch > 0f)
 
         // Rapidly approach center in 125ms while still above center (ey = +0.12)
         // Strong negative derivative would flip naive PD negative; non-reversing clamps to >= 0
         val second = servo.computeCommand(boxCenteredAt(0.50f, 0.38f), "dog", 0, 1_125L)
-        if (second is ActiveTrackCommand.Move) {
+        if (second is FollowModeCommand.Move) {
             assertTrue("Command reversed sign to ${second.pitch}", second.pitch >= 0f)
         }
     }
 
     @Test
     fun `post-stop cooldown suppresses small re-engagement but allows large error`() {
-        val servo = ActiveTrackServoController(errorSmoothingAlpha = 1.0f)
+        val servo = FollowModeServoController(errorSmoothingAlpha = 1.0f)
         // Engage and then settle to trigger Stop at t=1125
-        assertTrue(servo.computeCommand(boxCenteredAt(0.50f, 0.25f), "dog", 0, 1_000L) is ActiveTrackCommand.Move)
-        assertEquals(ActiveTrackCommand.Stop, servo.computeCommand(boxCenteredAt(0.50f, 0.48f), "dog", 0, 1_125L))
+        assertTrue(servo.computeCommand(boxCenteredAt(0.50f, 0.25f), "dog", 0, 1_000L) is FollowModeCommand.Move)
+        assertEquals(FollowModeCommand.Stop, servo.computeCommand(boxCenteredAt(0.50f, 0.48f), "dog", 0, 1_125L))
 
         // Within 220ms cooldown (t=1250), moderate error (0.16 < 0.20) is suppressed
         assertNull(servo.computeCommand(boxCenteredAt(0.50f, 0.34f), "dog", 0, 1_250L))
 
         // After 220ms cooldown expires (t=1375), error (0.16 > 0.10) engages normally
-        assertTrue(servo.computeCommand(boxCenteredAt(0.50f, 0.34f), "dog", 0, 1_375L) is ActiveTrackCommand.Move)
+        assertTrue(servo.computeCommand(boxCenteredAt(0.50f, 0.34f), "dog", 0, 1_375L) is FollowModeCommand.Move)
 
         // Trigger Stop again and verify large error (0.30 > 0.20) overrides cooldown immediately
-        assertEquals(ActiveTrackCommand.Stop, servo.computeCommand(boxCenteredAt(0.50f, 0.49f), "dog", 0, 1_500L))
-        assertTrue(servo.computeCommand(boxCenteredAt(0.50f, 0.20f), "dog", 0, 1_625L) is ActiveTrackCommand.Move)
+        assertEquals(FollowModeCommand.Stop, servo.computeCommand(boxCenteredAt(0.50f, 0.49f), "dog", 0, 1_500L))
+        assertTrue(servo.computeCommand(boxCenteredAt(0.50f, 0.20f), "dog", 0, 1_625L) is FollowModeCommand.Move)
     }
 
     @Test
     fun `closed-loop delayed OM7 simulation converges inside deadband without oscillation`() {
         for (targetAngleDeg in listOf(8f, 16f)) {
-            val servo = ActiveTrackServoController()
+            val servo = FollowModeServoController()
             val fovDeg = 40f
             val maxRateDps = 40f
             val om7Deadzone = 0.08f
@@ -183,7 +183,7 @@ class ActiveTrackServoControllerTest {
                 val ty = (0.5f - normError).coerceIn(0.02f, 0.98f)
                 val cmd = servo.computeCommand(boxCenteredAt(0.50f, ty), "dog", 0, nowMs)
                 val requestedPitch = when (cmd) {
-                    is ActiveTrackCommand.Move -> {
+                    is FollowModeCommand.Move -> {
                         val s = sign(cmd.pitch)
                         if (lastMoveSign != 0f && s != 0f && s != lastMoveSign) {
                             signChanges++
@@ -222,7 +222,7 @@ class ActiveTrackServoControllerTest {
 
     @Test
     fun `compensateQuadraticCurve inverts exact om7lib deadzone curve and bounds output`() {
-        val servo = ActiveTrackServoController()
+        val servo = FollowModeServoController()
         assertEquals(0f, servo.compensateQuadraticCurve(0f), 0.0001f)
         assertEquals(0.08f + 0.92f * 0.5f, servo.compensateQuadraticCurve(0.25f), 0.0001f)
         assertEquals(-0.78f, servo.compensateQuadraticCurve(-1.0f), 0.0001f)
@@ -237,10 +237,10 @@ class ActiveTrackServoControllerTest {
             0.45f to (18.0f..25.0f)
         )
         for ((err, expectedDpsRange) in cases) {
-            val servo = ActiveTrackServoController(errorSmoothingAlpha = 1.0f)
+            val servo = FollowModeServoController(errorSmoothingAlpha = 1.0f)
             val cmd = servo.computeCommand(boxCenteredAt(0.50f + err, 0.50f), "dog", 0, 1_000L)
-            assertTrue("Expected Move for error $err", cmd is ActiveTrackCommand.Move)
-            cmd as ActiveTrackCommand.Move
+            assertTrue("Expected Move for error $err", cmd is FollowModeCommand.Move)
+            cmd as FollowModeCommand.Move
             assertEquals(GimbalSpeedPreset.MEDIUM, cmd.speed)
             val realDps = abs(realOm7Dps(cmd.yaw))
             assertTrue(
@@ -256,7 +256,7 @@ class ActiveTrackServoControllerTest {
         for (i in 14 downTo 0) {
             val top = i * 0.01f
             val bottom = (top + 0.90f).coerceAtMost(1.0f)
-            val (_, ty) = ActiveTrackServoController.framingPoint(
+            val (_, ty) = FollowModeServoController.framingPoint(
                 NormalizedRect(0.30f, top, 0.70f, bottom),
                 "person"
             )
@@ -273,7 +273,7 @@ class ActiveTrackServoControllerTest {
 
     @Test
     fun `crouch down then stand up with clipped head converges back onto head without hunting`() {
-        val servo = ActiveTrackServoController()
+        val servo = FollowModeServoController()
         val fovDeg = 40f
         val stepMs = 125L
         val delaySteps = 3 // ~375ms pipeline delay
@@ -284,7 +284,7 @@ class ActiveTrackServoControllerTest {
         var appliedRateDps = 0f
         var headAngleDeg = -12f
         val personHeightNorm = 0.75f
-        val headOffsetFromTopDeg = personHeightNorm * ActiveTrackServoController.PERSON_FRAMING_Y_RATIO * fovDeg
+        val headOffsetFromTopDeg = personHeightNorm * FollowModeServoController.PERSON_FRAMING_Y_RATIO * fovDeg
 
         fun runPhase(phaseName: String, steps: Int): Int {
             var signChanges = 0
@@ -292,13 +292,13 @@ class ActiveTrackServoControllerTest {
             for (i in 0 until steps) {
                 val nowMs = (if (phaseName == "crouch") i else 60 + i) * stepMs
                 val headScreenY = 0.5f - (headAngleDeg - gimbalAngleDeg) / fovDeg
-                val rawTop = headScreenY - personHeightNorm * ActiveTrackServoController.PERSON_FRAMING_Y_RATIO
+                val rawTop = headScreenY - personHeightNorm * FollowModeServoController.PERSON_FRAMING_Y_RATIO
                 val rawBottom = rawTop + personHeightNorm
                 val box = NormalizedRect(0.30f, rawTop.coerceIn(0f, 0.98f), 0.70f, rawBottom.coerceIn(0.02f, 1.0f))
 
                 val cmd = servo.computeCommand(box, "person", 0, nowMs)
                 val requestedPitch = when (cmd) {
-                    is ActiveTrackCommand.Move -> {
+                    is FollowModeCommand.Move -> {
                         val s = sign(cmd.pitch)
                         if (lastMoveSign != 0f && s != 0f && s != lastMoveSign) signChanges++
                         if (s != 0f) lastMoveSign = s
@@ -335,7 +335,7 @@ class ActiveTrackServoControllerTest {
 
     @Test
     fun `delayed OM7 simulation still converges under 500ms WAN latency`() {
-        val servo = ActiveTrackServoController()
+        val servo = FollowModeServoController()
         val fovDeg = 40f
         val stepMs = 125L
         val delaySteps = 4 // 500ms WAN latency
@@ -354,7 +354,7 @@ class ActiveTrackServoControllerTest {
             val ty = (0.5f - normError).coerceIn(0.02f, 0.98f)
             val cmd = servo.computeCommand(boxCenteredAt(0.50f, ty), "dog", 0, nowMs)
             val requestedPitch = when (cmd) {
-                is ActiveTrackCommand.Move -> {
+                is FollowModeCommand.Move -> {
                     val s = sign(cmd.pitch)
                     if (lastMoveSign != 0f && s != 0f && s != lastMoveSign) signChanges++
                     if (s != 0f) lastMoveSign = s
@@ -383,7 +383,7 @@ class ActiveTrackServoControllerTest {
         val delaySteps = 3
 
         for (rotDeg in listOf(0, 90, 180, 270)) {
-            val servo = ActiveTrackServoController()
+            val servo = FollowModeServoController()
             val yawQueue = ArrayDeque<Float>()
             val pitchQueue = ArrayDeque<Float>()
             repeat(delaySteps) {
@@ -415,7 +415,7 @@ class ActiveTrackServoControllerTest {
 
                 val cmd = servo.computeCommand(boxCenteredAt(tx, ty), "dog", rotDeg, nowMs)
                 val (reqYaw, reqPitch) = when (cmd) {
-                    is ActiveTrackCommand.Move -> cmd.yaw to cmd.pitch
+                    is FollowModeCommand.Move -> cmd.yaw to cmd.pitch
                     else -> 0f to 0f
                 }
 
@@ -436,7 +436,7 @@ class ActiveTrackServoControllerTest {
 
     @Test
     fun `settled servo ignores small detector jitter inside deadband`() {
-        val servo = ActiveTrackServoController()
+        val servo = FollowModeServoController()
         // Initial centered frame
         assertNull(servo.computeCommand(boxCenteredAt(0.50f, 0.50f), "dog", 0, 1_000L))
 
@@ -444,7 +444,7 @@ class ActiveTrackServoControllerTest {
             val jx = if (i % 2 == 0) 0.045f else -0.045f
             val jy = if (i % 3 == 0) 0.045f else -0.045f
             val cmd = servo.computeCommand(boxCenteredAt(0.50f + jx, 0.50f + jy), "dog", 0, 1_000L + i * 125L)
-            assertTrue("Unexpected Move during small jitter at frame $i: $cmd", cmd !is ActiveTrackCommand.Move)
+            assertTrue("Unexpected Move during small jitter at frame $i: $cmd", cmd !is FollowModeCommand.Move)
         }
     }
 

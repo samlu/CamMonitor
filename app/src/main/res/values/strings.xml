@@ -289,29 +289,29 @@
     <string name="update_status_latest">CamMonitor is up to date (%1$s)</string>
     <string name="update_status_failed">Failed to check for updates</string>
 
-    <!-- ActiveTrack (Android Viewer) -->
-    <string name="active_track_cd_toggle">Toggle ActiveTrack</string>
-    <string name="active_track_cd_close">Turn off ActiveTrack</string>
-    <string name="active_track_starting">Starting ActiveTrack…</string>
-    <string name="active_track_init_failed">Failed to start ActiveTrack</string>
-    <string name="active_track_looking_for_subjects">Looking for subjects…</string>
-    <string name="active_track_tap_to_track">Tap an object to track</string>
-    <string name="active_track_tracking_fmt">Tracking: %1$s</string>
-    <string name="active_track_box_tap_to_untrack">Tap to untrack</string>
-    <string name="active_track_searching">Target lost — searching…</string>
-    <string name="active_track_target_lost">Target lost — tap an object</string>
-    <string name="active_track_returning_home">Returning to Home…</string>
-    <string name="active_track_returning_center">Returning to center…</string>
-    <string name="active_track_untrack">Untrack</string>
-    <string name="active_track_filter_subjects">People &amp; Pets</string>
-    <string name="active_track_filter_all">All</string>
-    <string name="active_track_paused_handle">Paused — OM7 handle active</string>
-    <string name="active_track_paused_busy">Paused — another viewer</string>
-    <string name="active_track_paused_asleep">Paused — OM7 standby</string>
-    <string name="active_track_paused_offline">Paused — OM7 offline</string>
-    <string name="active_track_label_person">Person</string>
-    <string name="active_track_label_dog">Dog</string>
-    <string name="active_track_label_cat">Cat</string>
-    <string name="active_track_label_bird">Bird</string>
-    <string name="active_track_label_animal">Animal</string>
+    <!-- Follow Mode (Android Viewer) -->
+    <string name="follow_mode_cd_toggle">Toggle Follow Mode</string>
+    <string name="follow_mode_cd_close">Turn off Follow Mode</string>
+    <string name="follow_mode_starting">Starting Follow Mode…</string>
+    <string name="follow_mode_init_failed">Failed to start Follow Mode</string>
+    <string name="follow_mode_looking_for_subjects">Looking for subjects…</string>
+    <string name="follow_mode_tap_to_follow">Tap an object to follow</string>
+    <string name="follow_mode_following_fmt">Following: %1$s</string>
+    <string name="follow_mode_box_tap_to_unfollow">Tap to unfollow</string>
+    <string name="follow_mode_searching">Target lost — searching…</string>
+    <string name="follow_mode_target_lost">Target lost — tap an object</string>
+    <string name="follow_mode_returning_home">Returning to Home…</string>
+    <string name="follow_mode_returning_center">Returning to center…</string>
+    <string name="follow_mode_unfollow">Unfollow</string>
+    <string name="follow_mode_filter_subjects">People &amp; Pets</string>
+    <string name="follow_mode_filter_all">All</string>
+    <string name="follow_mode_paused_handle">Paused — OM7 handle active</string>
+    <string name="follow_mode_paused_busy">Paused — another viewer</string>
+    <string name="follow_mode_paused_asleep">Paused — OM7 standby</string>
+    <string name="follow_mode_paused_offline">Paused — OM7 offline</string>
+    <string name="follow_mode_label_person">Person</string>
+    <string name="follow_mode_label_dog">Dog</string>
+    <string name="follow_mode_label_cat">Cat</string>
+    <string name="follow_mode_label_bird">Bird</string>
+    <string name="follow_mode_label_animal">Animal</string>
 </resources>

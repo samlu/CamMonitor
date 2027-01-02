@@ -10,7 +10,7 @@ import kotlin.math.sqrt
  * non-reversing derivative braking, post-stop braking cooldown, inverse
  * display-to-camera rotation, and quadratic-curve pre-compensation for `om7lib`.
  */
-class ActiveTrackServoController(
+class FollowModeServoController(
     private val engageDeadband: Float = DEFAULT_ENGAGE_DEADBAND,
     private val settleDeadband: Float = DEFAULT_SETTLE_DEADBAND,
     private val kp: Float = DEFAULT_KP,
@@ -36,7 +36,7 @@ class ActiveTrackServoController(
         label: String,
         userRotationDeg: Int,
         nowMs: Long
-    ): ActiveTrackCommand? {
+    ): FollowModeCommand? {
         val (tx, ty) = framingPoint(box, label)
         val displayEx = tx - 0.5f
         val displayEy = 0.5f - ty
@@ -82,7 +82,7 @@ class ActiveTrackServoController(
             wasMoving = false
             if (stopNeeded) {
                 lastStopMs = nowMs
-                return ActiveTrackCommand.Stop
+                return FollowModeCommand.Stop
             }
             return null
         }
@@ -101,13 +101,13 @@ class ActiveTrackServoController(
             wasMoving = false
             if (stopNeeded) {
                 lastStopMs = nowMs
-                return ActiveTrackCommand.Stop
+                return FollowModeCommand.Stop
             }
             return null
         }
 
         wasMoving = true
-        return ActiveTrackCommand.Move(
+        return FollowModeCommand.Move(
             yaw = cmdYaw,
             pitch = cmdPitch,
             speed = GimbalSpeedPreset.MEDIUM

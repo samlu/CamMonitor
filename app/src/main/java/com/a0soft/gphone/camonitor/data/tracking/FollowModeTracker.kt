@@ -7,7 +7,7 @@ import kotlin.math.max
  * Pure-Kotlin multi-object tracker using IoU + centroid proximity matching,
  * damped linear velocity prediction, and EMA box smoothing.
  */
-class ActiveTrackTracker(
+class FollowModeTracker(
     private val newCandidateMinScore: Float = DEFAULT_NEW_CANDIDATE_MIN_SCORE,
     private val lockedMinScore: Float = DEFAULT_LOCKED_MIN_SCORE,
     private val minMatchScore: Float = DEFAULT_MIN_MATCH_SCORE,
@@ -22,7 +22,7 @@ class ActiveTrackTracker(
     fun update(
         detections: List<RawDetection>,
         nowMs: Long,
-        filter: ActiveTrackClassFilter,
+        filter: FollowModeClassFilter,
         lockedTrackId: Int?
     ): List<TrackedObject> {
         // Filter raw detections by class filter and score hysteresis.

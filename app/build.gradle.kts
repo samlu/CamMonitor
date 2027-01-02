@@ -459,7 +459,7 @@ dependencies {
     // DJI Osmo Mobile 7 (OM7) Gimbal Controller
     implementation(libs.om7lib)
 
-    // MediaPipe Tasks Vision (ActiveTrack on-device object detection)
+    // MediaPipe Tasks Vision (FollowMode on-device object detection)
     implementation(libs.mediapipe.tasks.vision)
 
     // Testing

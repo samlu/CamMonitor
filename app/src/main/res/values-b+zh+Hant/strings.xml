@@ -289,29 +289,29 @@
     <string name="update_status_latest">CamMonitor 已是最新版本 (%1$s)</string>
     <string name="update_status_failed">檢查更新失敗</string>
 
-    <!-- ActiveTrack (Android Viewer) -->
-    <string name="active_track_cd_toggle">切換智慧追蹤</string>
-    <string name="active_track_cd_close">關閉智慧追蹤</string>
-    <string name="active_track_starting">正在啟動智慧追蹤…</string>
-    <string name="active_track_init_failed">無法啟動智慧追蹤</string>
-    <string name="active_track_looking_for_subjects">正在尋找目標…</string>
-    <string name="active_track_tap_to_track">點選目標開始追蹤</string>
-    <string name="active_track_tracking_fmt">追蹤中：%1$s</string>
-    <string name="active_track_box_tap_to_untrack">點選取消追蹤</string>
-    <string name="active_track_searching">目標遺失 — 搜尋中…</string>
-    <string name="active_track_target_lost">目標遺失 — 請重新點選</string>
-    <string name="active_track_returning_home">正在回到原位…</string>
-    <string name="active_track_returning_center">正在回到中心位置…</string>
-    <string name="active_track_untrack">取消追蹤</string>
-    <string name="active_track_filter_subjects">人物與動物</string>
-    <string name="active_track_filter_all">全部</string>
-    <string name="active_track_paused_handle">已暫停 — OM7 手柄操作中</string>
-    <string name="active_track_paused_busy">已暫停 — 其他觀看端控制中</string>
-    <string name="active_track_paused_asleep">已暫停 — OM7 待命中</string>
-    <string name="active_track_paused_offline">已暫停 — OM7 已離線</string>
-    <string name="active_track_label_person">人物</string>
-    <string name="active_track_label_dog">狗</string>
-    <string name="active_track_label_cat">貓</string>
-    <string name="active_track_label_bird">鳥</string>
-    <string name="active_track_label_animal">動物</string>
+    <!-- Follow Mode (Android Viewer) -->
+    <string name="follow_mode_cd_toggle">切換跟隨模式</string>
+    <string name="follow_mode_cd_close">關閉跟隨模式</string>
+    <string name="follow_mode_starting">正在啟動跟隨模式…</string>
+    <string name="follow_mode_init_failed">無法啟動跟隨模式</string>
+    <string name="follow_mode_looking_for_subjects">正在尋找目標…</string>
+    <string name="follow_mode_tap_to_follow">點選目標開始跟隨</string>
+    <string name="follow_mode_following_fmt">跟隨中：%1$s</string>
+    <string name="follow_mode_box_tap_to_unfollow">點選取消跟隨</string>
+    <string name="follow_mode_searching">目標遺失 — 搜尋中…</string>
+    <string name="follow_mode_target_lost">目標遺失 — 請重新點選</string>
+    <string name="follow_mode_returning_home">正在回到原位…</string>
+    <string name="follow_mode_returning_center">正在回到中心位置…</string>
+    <string name="follow_mode_unfollow">取消跟隨</string>
+    <string name="follow_mode_filter_subjects">人物與動物</string>
+    <string name="follow_mode_filter_all">全部</string>
+    <string name="follow_mode_paused_handle">已暫停 — OM7 手柄操作中</string>
+    <string name="follow_mode_paused_busy">已暫停 — 其他觀看端控制中</string>
+    <string name="follow_mode_paused_asleep">已暫停 — OM7 待命中</string>
+    <string name="follow_mode_paused_offline">已暫停 — OM7 已離線</string>
+    <string name="follow_mode_label_person">人物</string>
+    <string name="follow_mode_label_dog">狗</string>
+    <string name="follow_mode_label_cat">貓</string>
+    <string name="follow_mode_label_bird">鳥</string>
+    <string name="follow_mode_label_animal">動物</string>
 </resources>

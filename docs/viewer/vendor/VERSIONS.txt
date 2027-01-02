@@ -15,7 +15,7 @@ CamMonitor Web Viewer Vendored Dependencies
    SHA-256: BC40C8A15196236B2314DB0856F72CA0B49980CD5413B8C852A7349F5FEE0859
    SRI (SHA-384): sha384-b5Ya4Bq3qCyz39m2ISh+4DxjAIljdeFwK/BsXLuj9gugaNwAcj/ia15fxNZL9Nlx
 
-3. mediapipe/ (lazy-loaded ONLY when ActiveTrack is toggled ON; excluded from sw.js APP_SHELL_URLS)
+3. mediapipe/ (lazy-loaded ONLY when FollowMode is toggled ON; excluded from sw.js APP_SHELL_URLS)
    Package: @mediapipe/tasks-vision@0.10.35 (https://www.npmjs.com/package/@mediapipe/tasks-vision)
    License: Apache-2.0
    - vision_bundle.mjs (136993 B)

@@ -1,20 +1,20 @@
 package com.a0soft.gphone.camonitor.tracking
 
-import com.a0soft.gphone.camonitor.data.tracking.ActiveTrackYuvConverter
+import com.a0soft.gphone.camonitor.data.tracking.FollowModeYuvConverter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
 
-class ActiveTrackYuvConverterTest {
+class FollowModeYuvConverterTest {
 
     @Test
     fun `computeScaledDimensions preserves aspect ratio and swaps dimensions on 90 and 270`() {
-        assertEquals(320 to 180, ActiveTrackYuvConverter.computeScaledDimensions(1280, 720, 0, 320))
-        assertEquals(180 to 320, ActiveTrackYuvConverter.computeScaledDimensions(1280, 720, 90, 320))
-        assertEquals(320 to 180, ActiveTrackYuvConverter.computeScaledDimensions(1280, 720, 180, 320))
-        assertEquals(180 to 320, ActiveTrackYuvConverter.computeScaledDimensions(1280, 720, 270, 320))
-        assertEquals(160 to 120, ActiveTrackYuvConverter.computeScaledDimensions(160, 120, 0, 320))
+        assertEquals(320 to 180, FollowModeYuvConverter.computeScaledDimensions(1280, 720, 0, 320))
+        assertEquals(180 to 320, FollowModeYuvConverter.computeScaledDimensions(1280, 720, 90, 320))
+        assertEquals(320 to 180, FollowModeYuvConverter.computeScaledDimensions(1280, 720, 180, 320))
+        assertEquals(180 to 320, FollowModeYuvConverter.computeScaledDimensions(1280, 720, 270, 320))
+        assertEquals(160 to 120, FollowModeYuvConverter.computeScaledDimensions(160, 120, 0, 320))
     }
 
     @Test
@@ -42,26 +42,26 @@ class ActiveTrackYuvConverterTest {
 
         // 0 deg: top-left = (0,0)=black(0), top-right = (3,0)=white(255)
         val out0 = IntArray(4 * 2)
-        ActiveTrackYuvConverter.convertI420ToArgb(yBuf, strideY, uBuf, strideU, vBuf, strideV, srcW, srcH, 0, 4, 2, out0)
+        FollowModeYuvConverter.convertI420ToArgb(yBuf, strideY, uBuf, strideU, vBuf, strideV, srcW, srcH, 0, 4, 2, out0)
         assertTrue(luma(out0[0]) < 10)
         assertTrue(luma(out0[3]) > 245)
 
         // 90 deg CW: dst is 2x4; top-left (0,0) comes from src (0,1)=40, bottom-left (0,3) comes from src (3,1)=200,
         // top-right (1,0) comes from src (0,0)=16 (black), bottom-right (1,3) comes from src (3,0)=235 (white)
         val out90 = IntArray(2 * 4)
-        ActiveTrackYuvConverter.convertI420ToArgb(yBuf, strideY, uBuf, strideU, vBuf, strideV, srcW, srcH, 90, 2, 4, out90)
+        FollowModeYuvConverter.convertI420ToArgb(yBuf, strideY, uBuf, strideU, vBuf, strideV, srcW, srcH, 90, 2, 4, out90)
         assertTrue(luma(out90[1]) < 10) // (1,0) -> src (0,0)
         assertTrue(luma(out90[3 * 2 + 1]) > 245) // (1,3) -> src (3,0)
 
         // 180 deg: dst is 4x2; top-left (0,0) comes from src (3,1)=200, bottom-right (3,1) comes from src (0,0)=16
         val out180 = IntArray(4 * 2)
-        ActiveTrackYuvConverter.convertI420ToArgb(yBuf, strideY, uBuf, strideU, vBuf, strideV, srcW, srcH, 180, 4, 2, out180)
+        FollowModeYuvConverter.convertI420ToArgb(yBuf, strideY, uBuf, strideU, vBuf, strideV, srcW, srcH, 180, 4, 2, out180)
         assertTrue(luma(out180[7]) < 10) // (3,1) -> src (0,0)
         assertTrue(luma(out180[4]) > 245) // (0,1) -> src (3,0)
 
         // 270 deg CW: dst is 2x4; top-left (0,0) comes from src (3,0)=235 (white), bottom-left (0,3) comes from src (0,0)=16 (black)
         val out270 = IntArray(2 * 4)
-        ActiveTrackYuvConverter.convertI420ToArgb(yBuf, strideY, uBuf, strideU, vBuf, strideV, srcW, srcH, 270, 2, 4, out270)
+        FollowModeYuvConverter.convertI420ToArgb(yBuf, strideY, uBuf, strideU, vBuf, strideV, srcW, srcH, 270, 2, 4, out270)
         assertTrue(luma(out270[0]) > 245) // (0,0) -> src (3,0)
         assertTrue(luma(out270[3 * 2]) < 10) // (0,3) -> src (0,0)
 

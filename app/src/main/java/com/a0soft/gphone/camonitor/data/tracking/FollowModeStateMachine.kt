@@ -3,18 +3,18 @@ package com.a0soft.gphone.camonitor.data.tracking
 import com.a0soft.gphone.camonitor.data.model.ControlCommand
 
 /**
- * Pure-Kotlin state machine governing ActiveTrack lifecycle, tap-to-track/untrack,
+ * Pure-Kotlin state machine governing FollowMode lifecycle, tap-to-track/untrack,
  * lost-target grace period, 15s auto-return (`GoHome` / `Recenter`), and gimbal blockers.
  */
-class ActiveTrackStateMachine(
-    private val tracker: ActiveTrackTracker = ActiveTrackTracker(),
-    private val servo: ActiveTrackServoController = ActiveTrackServoController(),
+class FollowModeStateMachine(
+    private val tracker: FollowModeTracker = FollowModeTracker(),
+    private val servo: FollowModeServoController = FollowModeServoController(),
     private val lostStopDelayMs: Long = DEFAULT_LOST_STOP_DELAY_MS,
     private val lostUntrackTimeoutMs: Long = DEFAULT_LOST_UNTRACK_TIMEOUT_MS,
     private val autoReturnAfterLossMs: Long = DEFAULT_AUTO_RETURN_AFTER_LOSS_MS,
     private val noticeDurationMs: Long = DEFAULT_NOTICE_DURATION_MS
 ) {
-    var uiState: ActiveTrackUiState = ActiveTrackUiState()
+    var uiState: FollowModeUiState = FollowModeUiState()
         private set
 
     private var lastGimbalStatus: ControlCommand.GimbalStatus = ControlCommand.GimbalStatus(
@@ -30,7 +30,7 @@ class ActiveTrackStateMachine(
     fun startInitializing(
         gimbalStatus: ControlCommand.GimbalStatus,
         nowMs: Long
-    ): List<ActiveTrackCommand> {
+    ): List<FollowModeCommand> {
         lastGimbalStatus = gimbalStatus
         if (!gimbalStatus.available) {
             return turnOff(sendStop = false)
@@ -40,63 +40,63 @@ class ActiveTrackStateMachine(
         lastTracks = emptyList()
         clearLostAndReturnTimers()
         noticeExpiresAtMs = null
-        uiState = ActiveTrackUiState(
-            phase = ActiveTrackPhase.INITIALIZING,
+        uiState = FollowModeUiState(
+            phase = FollowModePhase.INITIALIZING,
             classFilter = uiState.classFilter
         )
         return emptyList()
     }
 
-    fun onDetectorReady(nowMs: Long): List<ActiveTrackCommand> {
-        if (uiState.phase != ActiveTrackPhase.INITIALIZING) return emptyList()
+    fun onDetectorReady(nowMs: Long): List<FollowModeCommand> {
+        if (uiState.phase != FollowModePhase.INITIALIZING) return emptyList()
         val pauseReason = derivePauseReason(lastGimbalStatus)
         uiState = uiState.copy(
-            phase = ActiveTrackPhase.SELECTING,
+            phase = FollowModePhase.SELECTING,
             visibleObjects = emptyList(),
-            activeTrackId = null,
+            followModeId = null,
             activeLabel = null,
             pauseReason = pauseReason,
-            notice = ActiveTrackNotice.NONE
+            notice = FollowModeNotice.NONE
         )
         noticeExpiresAtMs = null
         return emptyList()
     }
 
-    fun onDetectorFailed(nowMs: Long): List<ActiveTrackCommand> {
-        if (uiState.phase == ActiveTrackPhase.OFF) return emptyList()
+    fun onDetectorFailed(nowMs: Long): List<FollowModeCommand> {
+        if (uiState.phase == FollowModePhase.OFF) return emptyList()
         tracker.reset()
         servo.reset()
         lastTracks = emptyList()
         clearLostAndReturnTimers()
         uiState = uiState.copy(
-            phase = ActiveTrackPhase.OFF,
+            phase = FollowModePhase.OFF,
             visibleObjects = emptyList(),
-            activeTrackId = null,
+            followModeId = null,
             activeLabel = null,
-            pauseReason = ActiveTrackPauseReason.NONE,
-            notice = ActiveTrackNotice.INIT_FAILED
+            pauseReason = FollowModePauseReason.NONE,
+            notice = FollowModeNotice.INIT_FAILED
         )
         noticeExpiresAtMs = nowMs + noticeDurationMs
         return emptyList()
     }
 
-    fun turnOff(sendStop: Boolean = true): List<ActiveTrackCommand> {
-        val wasActive = uiState.phase != ActiveTrackPhase.OFF
+    fun turnOff(sendStop: Boolean = true): List<FollowModeCommand> {
+        val wasActive = uiState.phase != FollowModePhase.OFF
         tracker.reset()
         servo.reset()
         lastTracks = emptyList()
         clearLostAndReturnTimers()
         noticeExpiresAtMs = null
-        uiState = ActiveTrackUiState(
-            phase = ActiveTrackPhase.OFF,
+        uiState = FollowModeUiState(
+            phase = FollowModePhase.OFF,
             classFilter = uiState.classFilter
         )
-        return if (wasActive && sendStop) listOf(ActiveTrackCommand.Stop) else emptyList()
+        return if (wasActive && sendStop) listOf(FollowModeCommand.Stop) else emptyList()
     }
 
-    fun setClassFilter(filter: ActiveTrackClassFilter) {
+    fun setClassFilter(filter: FollowModeClassFilter) {
         if (uiState.classFilter == filter) return
-        val visible = if (uiState.phase == ActiveTrackPhase.SELECTING) {
+        val visible = if (uiState.phase == FollowModePhase.SELECTING) {
             lastTracks.filter { filter.matches(it.label) }
         } else {
             uiState.visibleObjects
@@ -107,44 +107,44 @@ class ActiveTrackStateMachine(
     fun onGimbalStatus(
         status: ControlCommand.GimbalStatus,
         nowMs: Long
-    ): List<ActiveTrackCommand> {
+    ): List<FollowModeCommand> {
         lastGimbalStatus = status
-        if (uiState.phase == ActiveTrackPhase.OFF) return emptyList()
+        if (uiState.phase == FollowModePhase.OFF) return emptyList()
         if (!status.available) {
             return turnOff(sendStop = false)
         }
 
         val blocker = derivePauseReason(status)
-        val commands = ArrayList<ActiveTrackCommand>()
+        val commands = ArrayList<FollowModeCommand>()
 
         when (uiState.phase) {
-            ActiveTrackPhase.TRACKING, ActiveTrackPhase.LOST_GRACE -> {
-                if (blocker != ActiveTrackPauseReason.NONE) {
+            FollowModePhase.TRACKING, FollowModePhase.LOST_GRACE -> {
+                if (blocker != FollowModePauseReason.NONE) {
                     servo.reset()
-                    commands.add(ActiveTrackCommand.Stop)
+                    commands.add(FollowModeCommand.Stop)
                     uiState = uiState.copy(
-                        phase = ActiveTrackPhase.PAUSED,
+                        phase = FollowModePhase.PAUSED,
                         pauseReason = blocker
                     )
                 }
             }
-            ActiveTrackPhase.PAUSED -> {
-                if (blocker == ActiveTrackPauseReason.NONE) {
+            FollowModePhase.PAUSED -> {
+                if (blocker == FollowModePauseReason.NONE) {
                     servo.reset()
                     val nextPhase = when {
-                        uiState.activeTrackId == null -> ActiveTrackPhase.SELECTING
-                        lostSinceMs != null -> ActiveTrackPhase.LOST_GRACE
-                        else -> ActiveTrackPhase.TRACKING
+                        uiState.followModeId == null -> FollowModePhase.SELECTING
+                        lostSinceMs != null -> FollowModePhase.LOST_GRACE
+                        else -> FollowModePhase.TRACKING
                     }
                     uiState = uiState.copy(
                         phase = nextPhase,
-                        pauseReason = ActiveTrackPauseReason.NONE
+                        pauseReason = FollowModePauseReason.NONE
                     )
                 } else {
                     uiState = uiState.copy(pauseReason = blocker)
                 }
             }
-            ActiveTrackPhase.SELECTING -> {
+            FollowModePhase.SELECTING -> {
                 uiState = uiState.copy(pauseReason = blocker)
             }
             else -> Unit
@@ -158,13 +158,13 @@ class ActiveTrackStateMachine(
         detections: List<RawDetection>,
         userRotationDeg: Int,
         nowMs: Long
-    ): List<ActiveTrackCommand> {
+    ): List<FollowModeCommand> {
         val phase = uiState.phase
-        if (phase == ActiveTrackPhase.OFF || phase == ActiveTrackPhase.INITIALIZING) {
+        if (phase == FollowModePhase.OFF || phase == FollowModePhase.INITIALIZING) {
             return emptyList()
         }
 
-        val lockedId = uiState.activeTrackId
+        val lockedId = uiState.followModeId
         lastTracks = tracker.update(
             detections = detections,
             nowMs = nowMs,
@@ -172,20 +172,20 @@ class ActiveTrackStateMachine(
             lockedTrackId = lockedId
         )
 
-        val commands = ArrayList<ActiveTrackCommand>()
+        val commands = ArrayList<FollowModeCommand>()
 
         when (phase) {
-            ActiveTrackPhase.SELECTING -> {
+            FollowModePhase.SELECTING -> {
                 val visible = lastTracks.filter { uiState.classFilter.matches(it.label) }
                 uiState = uiState.copy(
                     visibleObjects = visible,
-                    activeTrackId = null,
+                    followModeId = null,
                     activeLabel = null
                 )
                 commands.addAll(onTick(nowMs))
             }
 
-            ActiveTrackPhase.TRACKING -> {
+            FollowModePhase.TRACKING -> {
                 val locked = lockedId?.let { id -> lastTracks.firstOrNull { it.trackId == id } }
                 if (locked != null && locked.lastSeenMs == nowMs) {
                     lostSinceMs = null
@@ -201,27 +201,27 @@ class ActiveTrackStateMachine(
                     lostSinceMs = lostSinceMs ?: nowMs
                     lostStopSent = false
                     uiState = uiState.copy(
-                        phase = ActiveTrackPhase.LOST_GRACE,
+                        phase = FollowModePhase.LOST_GRACE,
                         visibleObjects = listOf(locked.copy(isLocked = true))
                     )
                     commands.addAll(onTick(nowMs))
                 } else {
                     transitionToLostSelecting(lostStartMs = nowMs, nowMs = nowMs)
-                    commands.add(ActiveTrackCommand.Stop)
+                    commands.add(FollowModeCommand.Stop)
                 }
             }
 
-            ActiveTrackPhase.LOST_GRACE -> {
+            FollowModePhase.LOST_GRACE -> {
                 val locked = lockedId?.let { id -> lastTracks.firstOrNull { it.trackId == id } }
                 if (locked != null && locked.lastSeenMs == nowMs) {
                     lostSinceMs = null
                     lostStopSent = false
                     autoReturnDeadlineMs = null
                     uiState = uiState.copy(
-                        phase = ActiveTrackPhase.TRACKING,
+                        phase = FollowModePhase.TRACKING,
                         visibleObjects = listOf(locked.copy(isLocked = true)),
                         activeLabel = locked.label,
-                        notice = ActiveTrackNotice.NONE
+                        notice = FollowModeNotice.NONE
                     )
                     noticeExpiresAtMs = null
                     servo.computeCommand(locked.box, locked.label, userRotationDeg, nowMs)?.let {
@@ -235,7 +235,7 @@ class ActiveTrackStateMachine(
                 }
             }
 
-            ActiveTrackPhase.PAUSED -> {
+            FollowModePhase.PAUSED -> {
                 val locked = lockedId?.let { id -> lastTracks.firstOrNull { it.trackId == id } }
                 if (locked != null) {
                     if (locked.lastSeenMs == nowMs) {
@@ -249,9 +249,9 @@ class ActiveTrackStateMachine(
                     servo.reset()
                     clearLostAndReturnTimers()
                     uiState = uiState.copy(
-                        phase = ActiveTrackPhase.SELECTING,
+                        phase = FollowModePhase.SELECTING,
                         visibleObjects = lastTracks.filter { uiState.classFilter.matches(it.label) },
-                        activeTrackId = null,
+                        followModeId = null,
                         activeLabel = null
                     )
                 } else {
@@ -261,45 +261,45 @@ class ActiveTrackStateMachine(
                 }
             }
 
-            ActiveTrackPhase.OFF, ActiveTrackPhase.INITIALIZING -> Unit
+            FollowModePhase.OFF, FollowModePhase.INITIALIZING -> Unit
         }
 
         commands.addAll(checkNoticeExpiry(nowMs))
         return commands
     }
 
-    fun onTick(nowMs: Long): List<ActiveTrackCommand> {
-        val commands = ArrayList<ActiveTrackCommand>()
+    fun onTick(nowMs: Long): List<FollowModeCommand> {
+        val commands = ArrayList<FollowModeCommand>()
 
         when (uiState.phase) {
-            ActiveTrackPhase.LOST_GRACE -> {
+            FollowModePhase.LOST_GRACE -> {
                 val lostStart = lostSinceMs ?: nowMs.also { lostSinceMs = it }
                 val elapsed = nowMs - lostStart
                 if (elapsed >= lostStopDelayMs && !lostStopSent) {
                     lostStopSent = true
                     servo.reset()
-                    commands.add(ActiveTrackCommand.Stop)
+                    commands.add(FollowModeCommand.Stop)
                 }
                 if (elapsed >= lostUntrackTimeoutMs) {
                     val stopAlreadySent = lostStopSent
                     transitionToLostSelecting(lostStartMs = lostStart, nowMs = nowMs)
                     if (!stopAlreadySent) {
-                        commands.add(ActiveTrackCommand.Stop)
+                        commands.add(FollowModeCommand.Stop)
                     }
                 }
             }
 
-            ActiveTrackPhase.SELECTING -> {
+            FollowModePhase.SELECTING -> {
                 val deadline = autoReturnDeadlineMs
                 if (deadline != null && nowMs >= deadline) {
                     autoReturnDeadlineMs = null
-                    if (derivePauseReason(lastGimbalStatus) == ActiveTrackPauseReason.NONE) {
+                    if (derivePauseReason(lastGimbalStatus) == FollowModePauseReason.NONE) {
                         if (lastGimbalStatus.hasHome) {
-                            commands.add(ActiveTrackCommand.GoHome)
-                            uiState = uiState.copy(notice = ActiveTrackNotice.RETURNING_HOME)
+                            commands.add(FollowModeCommand.GoHome)
+                            uiState = uiState.copy(notice = FollowModeNotice.RETURNING_HOME)
                         } else {
-                            commands.add(ActiveTrackCommand.Recenter)
-                            uiState = uiState.copy(notice = ActiveTrackNotice.RETURNING_CENTER)
+                            commands.add(FollowModeCommand.Recenter)
+                            uiState = uiState.copy(notice = FollowModeNotice.RETURNING_CENTER)
                         }
                         noticeExpiresAtMs = nowMs + noticeDurationMs
                     }
@@ -319,35 +319,35 @@ class ActiveTrackStateMachine(
         slopX: Float,
         slopY: Float,
         nowMs: Long
-    ): Pair<Boolean, List<ActiveTrackCommand>> {
+    ): Pair<Boolean, List<FollowModeCommand>> {
         return when (uiState.phase) {
-            ActiveTrackPhase.SELECTING -> {
+            FollowModePhase.SELECTING -> {
                 val hit = tracker.hitTest(uiState.visibleObjects, nx, ny, slopX, slopY)
                     ?: return false to emptyList()
                 clearLostAndReturnTimers()
                 noticeExpiresAtMs = null
                 servo.reset()
                 val blocker = derivePauseReason(lastGimbalStatus)
-                val nextPhase = if (blocker == ActiveTrackPauseReason.NONE) {
-                    ActiveTrackPhase.TRACKING
+                val nextPhase = if (blocker == FollowModePauseReason.NONE) {
+                    FollowModePhase.TRACKING
                 } else {
-                    ActiveTrackPhase.PAUSED
+                    FollowModePhase.PAUSED
                 }
                 uiState = uiState.copy(
                     phase = nextPhase,
                     visibleObjects = listOf(hit.copy(isLocked = true)),
-                    activeTrackId = hit.trackId,
+                    followModeId = hit.trackId,
                     activeLabel = hit.label,
                     pauseReason = blocker,
-                    notice = ActiveTrackNotice.NONE
+                    notice = FollowModeNotice.NONE
                 )
                 true to emptyList()
             }
 
-            ActiveTrackPhase.TRACKING, ActiveTrackPhase.LOST_GRACE, ActiveTrackPhase.PAUSED -> {
+            FollowModePhase.TRACKING, FollowModePhase.LOST_GRACE, FollowModePhase.PAUSED -> {
                 val hit = tracker.hitTest(uiState.visibleObjects, nx, ny, slopX, slopY)
                     ?: return false to emptyList()
-                if (hit.trackId != uiState.activeTrackId) {
+                if (hit.trackId != uiState.followModeId) {
                     return false to emptyList()
                 }
                 true to untrackManual()
@@ -361,11 +361,11 @@ class ActiveTrackStateMachine(
      * Manual untrack (tapping active box or status pill button).
      * Never arms the 15s lost-target auto-return timer.
      */
-    fun untrackManual(): List<ActiveTrackCommand> {
+    fun untrackManual(): List<FollowModeCommand> {
         if (uiState.phase !in setOf(
-                ActiveTrackPhase.TRACKING,
-                ActiveTrackPhase.LOST_GRACE,
-                ActiveTrackPhase.PAUSED
+                FollowModePhase.TRACKING,
+                FollowModePhase.LOST_GRACE,
+                FollowModePhase.PAUSED
             )
         ) {
             return emptyList()
@@ -377,14 +377,14 @@ class ActiveTrackStateMachine(
             .filter { uiState.classFilter.matches(it.label) }
             .map { it.copy(isLocked = false) }
         uiState = uiState.copy(
-            phase = ActiveTrackPhase.SELECTING,
+            phase = FollowModePhase.SELECTING,
             visibleObjects = visible,
-            activeTrackId = null,
+            followModeId = null,
             activeLabel = null,
             pauseReason = derivePauseReason(lastGimbalStatus),
-            notice = ActiveTrackNotice.NONE
+            notice = FollowModeNotice.NONE
         )
-        return listOf(ActiveTrackCommand.Stop)
+        return listOf(FollowModeCommand.Stop)
     }
 
     private fun transitionToLostSelecting(lostStartMs: Long, nowMs: Long) {
@@ -399,12 +399,12 @@ class ActiveTrackStateMachine(
             }
             .map { it.copy(isLocked = false) }
         uiState = uiState.copy(
-            phase = ActiveTrackPhase.SELECTING,
+            phase = FollowModePhase.SELECTING,
             visibleObjects = visible,
-            activeTrackId = null,
+            followModeId = null,
             activeLabel = null,
             pauseReason = derivePauseReason(lastGimbalStatus),
-            notice = ActiveTrackNotice.TARGET_LOST
+            notice = FollowModeNotice.TARGET_LOST
         )
         noticeExpiresAtMs = nowMs + noticeDurationMs
     }
@@ -415,22 +415,22 @@ class ActiveTrackStateMachine(
         autoReturnDeadlineMs = null
     }
 
-    private fun checkNoticeExpiry(nowMs: Long): List<ActiveTrackCommand> {
+    private fun checkNoticeExpiry(nowMs: Long): List<FollowModeCommand> {
         val expires = noticeExpiresAtMs ?: return emptyList()
-        if (nowMs >= expires && uiState.notice != ActiveTrackNotice.NONE) {
+        if (nowMs >= expires && uiState.notice != FollowModeNotice.NONE) {
             noticeExpiresAtMs = null
-            uiState = uiState.copy(notice = ActiveTrackNotice.NONE)
+            uiState = uiState.copy(notice = FollowModeNotice.NONE)
         }
         return emptyList()
     }
 
-    private fun derivePauseReason(status: ControlCommand.GimbalStatus): ActiveTrackPauseReason {
+    private fun derivePauseReason(status: ControlCommand.GimbalStatus): FollowModePauseReason {
         return when {
-            status.state != ControlCommand.GimbalStatus.STATE_CONNECTED -> ActiveTrackPauseReason.OFFLINE
-            status.asleep -> ActiveTrackPauseReason.ASLEEP
-            status.handleActive -> ActiveTrackPauseReason.HANDLE_ACTIVE
-            status.busy -> ActiveTrackPauseReason.BUSY
-            else -> ActiveTrackPauseReason.NONE
+            status.state != ControlCommand.GimbalStatus.STATE_CONNECTED -> FollowModePauseReason.OFFLINE
+            status.asleep -> FollowModePauseReason.ASLEEP
+            status.handleActive -> FollowModePauseReason.HANDLE_ACTIVE
+            status.busy -> FollowModePauseReason.BUSY
+            else -> FollowModePauseReason.NONE
         }
     }
 

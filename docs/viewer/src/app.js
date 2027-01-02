@@ -10,12 +10,12 @@ import {
 import { createSignalingClient } from "./signaling.js";
 import { createIndexedDbStore, MAX_PAIRED_CAMERAS } from "./storage.js";
 import {
-  ActiveTrackClassFilter,
-  ActiveTrackNotice,
-  ActiveTrackPauseReason,
-  ActiveTrackPhase,
+  FollowModeClassFilter,
+  FollowModeNotice,
+  FollowModePauseReason,
+  FollowModePhase,
   computeUprightFrameSize,
-  createActiveTrackStateMachine,
+  createFollowModeStateMachine,
   framingPoint
 } from "./tracker.js";
 import {
@@ -70,25 +70,25 @@ let gimbalPointerId = null;
 let gimbalHeldVector = { yaw: 0, pitch: 0 };
 const gimbalKeysHeld = new Set();
 
-const ACTIVE_TRACK_SAMPLE_INTERVAL_MS = 125;
-const ACTIVE_TRACK_MODEL_URL = "./vendor/mediapipe/efficientdet_lite0_int8.tflite";
-const ACTIVE_TRACK_WASM_DIR = "./vendor/mediapipe/wasm";
-const ACTIVE_TRACK_MODULE_URL = "../vendor/mediapipe/vision_bundle.mjs";
-const activeTrackMachine = createActiveTrackStateMachine();
-let activeTrackDetector = null;
-let activeTrackLoadPromise = null;
-let activeTrackRunToken = 0;
-let activeTrackSampleTimer = null;
-let activeTrackTickTimer = null;
-let activeTrackNoticeTimer = null;
-let activeTrackTransientHint = null;
-let activeTrackTransientHintTimer = null;
-let activeTrackConsecutiveErrors = 0;
-let activeTrackSampling = false;
-let activeTrackLastSampleMs = 0;
-let activeTrackWorkCanvas = null;
-let activeTrackWorkCtx = null;
-let activeTrackVideoLayout = null;
+const FOLLOW_MODE_SAMPLE_INTERVAL_MS = 125;
+const FOLLOW_MODE_MODEL_URL = "./vendor/mediapipe/efficientdet_lite0_int8.tflite";
+const FOLLOW_MODE_WASM_DIR = "./vendor/mediapipe/wasm";
+const FOLLOW_MODE_MODULE_URL = "../vendor/mediapipe/vision_bundle.mjs";
+const followModeMachine = createFollowModeStateMachine();
+let followModeDetector = null;
+let followModeLoadPromise = null;
+let followModeRunToken = 0;
+let followModeSampleTimer = null;
+let followModeTickTimer = null;
+let followModeNoticeTimer = null;
+let followModeTransientHint = null;
+let followModeTransientHintTimer = null;
+let followModeConsecutiveErrors = 0;
+let followModeSampling = false;
+let followModeLastSampleMs = 0;
+let followModeWorkCanvas = null;
+let followModeWorkCtx = null;
+let followModeVideoLayout = null;
 
 function createDefaultGimbalStatus() {
   return {
@@ -179,15 +179,15 @@ function applyTranslations() {
   if (settingsLangVal) {
     settingsLangVal.textContent = getLanguageOptionLabel(localePref, t);
   }
-  const trackBtn = $("ctrl-active-track-btn");
+  const trackBtn = $("ctrl-follow-mode-btn");
   if (trackBtn) {
-    const label = t("active_track_cd_toggle");
+    const label = t("follow_mode_cd_toggle");
     trackBtn.setAttribute("aria-label", label);
     trackBtn.setAttribute("title", label);
   }
-  const trackCloseBtn = $("active-track-close-btn");
+  const trackCloseBtn = $("follow-mode-close-btn");
   if (trackCloseBtn) {
-    const label = t("active_track_cd_close");
+    const label = t("follow_mode_cd_close");
     trackCloseBtn.setAttribute("aria-label", label);
     trackCloseBtn.setAttribute("title", label);
   }
@@ -244,9 +244,9 @@ function syncVideoLayout() {
   const swapped = rot === 90 || rot === 270;
   const cssW = Math.max(1, Math.round(swapped ? layout.height : layout.width));
   const cssH = Math.max(1, Math.round(swapped ? layout.width : layout.height));
-  activeTrackVideoLayout = { cssW, cssH };
+  followModeVideoLayout = { cssW, cssH };
 
-  const canvas = $("active-track-canvas");
+  const canvas = $("follow-mode-canvas");
   if (canvas) {
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     canvas.style.width = `${cssW}px`;
@@ -258,8 +258,8 @@ function syncVideoLayout() {
       canvas.height = bh;
     }
   }
-  renderActiveTrackOverlay();
-  positionActiveTrackPill();
+  renderFollowModeOverlay();
+  positionFollowModePill();
 }
 
 function syncAudioElement() {
@@ -408,64 +408,64 @@ function applyGimbalKeys() {
   emitGimbalMove(yaw, pitch);
 }
 
-function localizedActiveTrackLabel(label) {
+function localizedFollowModeLabel(label) {
   const key = String(label || "").trim().toLowerCase();
   switch (key) {
     case "person":
-      return t("active_track_label_person");
+      return t("follow_mode_label_person");
     case "dog":
-      return t("active_track_label_dog");
+      return t("follow_mode_label_dog");
     case "cat":
-      return t("active_track_label_cat");
+      return t("follow_mode_label_cat");
     case "bird":
-      return t("active_track_label_bird");
+      return t("follow_mode_label_bird");
     default:
-      return t("active_track_label_animal");
+      return t("follow_mode_label_animal");
   }
 }
 
-function isActiveTrackOn() {
-  return activeTrackMachine.getState().phase !== ActiveTrackPhase.OFF;
+function isFollowModeOn() {
+  return followModeMachine.getState().phase !== FollowModePhase.OFF;
 }
 
-function clearActiveTrackNoticeTimer() {
-  if (activeTrackNoticeTimer !== null) {
-    clearTimeout(activeTrackNoticeTimer);
-    activeTrackNoticeTimer = null;
+function clearFollowModeNoticeTimer() {
+  if (followModeNoticeTimer !== null) {
+    clearTimeout(followModeNoticeTimer);
+    followModeNoticeTimer = null;
   }
 }
 
-function clearActiveTrackTransientHint() {
-  if (activeTrackTransientHintTimer !== null) {
-    clearTimeout(activeTrackTransientHintTimer);
-    activeTrackTransientHintTimer = null;
+function clearFollowModeTransientHint() {
+  if (followModeTransientHintTimer !== null) {
+    clearTimeout(followModeTransientHintTimer);
+    followModeTransientHintTimer = null;
   }
-  activeTrackTransientHint = null;
+  followModeTransientHint = null;
 }
 
-function showActiveTrackTransientHint(text) {
-  clearActiveTrackTransientHint();
-  activeTrackTransientHint = text;
-  renderActiveTrackUi();
-  activeTrackTransientHintTimer = setTimeout(() => {
-    activeTrackTransientHintTimer = null;
-    activeTrackTransientHint = null;
-    renderActiveTrackUi();
+function showFollowModeTransientHint(text) {
+  clearFollowModeTransientHint();
+  followModeTransientHint = text;
+  renderFollowModeUi();
+  followModeTransientHintTimer = setTimeout(() => {
+    followModeTransientHintTimer = null;
+    followModeTransientHint = null;
+    renderFollowModeUi();
   }, 2600);
 }
 
-function scheduleActiveTrackNoticeRefresh() {
-  clearActiveTrackNoticeTimer();
-  if (activeTrackMachine.getState().notice === ActiveTrackNotice.NONE) return;
-  activeTrackNoticeTimer = setTimeout(() => {
-    activeTrackNoticeTimer = null;
-    dispatchActiveTrackCommands(activeTrackMachine.onTick(performance.now()));
-    renderActiveTrackUi();
+function scheduleFollowModeNoticeRefresh() {
+  clearFollowModeNoticeTimer();
+  if (followModeMachine.getState().notice === FollowModeNotice.NONE) return;
+  followModeNoticeTimer = setTimeout(() => {
+    followModeNoticeTimer = null;
+    dispatchFollowModeCommands(followModeMachine.onTick(performance.now()));
+    renderFollowModeUi();
   }, 3100);
 }
 
-function positionActiveTrackPill() {
-  const pill = $("active-track-pill");
+function positionFollowModePill() {
+  const pill = $("follow-mode-pill");
   const viewer = $("viewer-view");
   if (!pill || !viewer || viewer.classList.contains("hidden")) return;
   const viewerRect = viewer.getBoundingClientRect();
@@ -488,7 +488,7 @@ function positionActiveTrackPill() {
   pill.style.top = `${topPx}px`;
 }
 
-function dispatchActiveTrackCommands(commands) {
+function dispatchFollowModeCommands(commands) {
   if (!commands || commands.length === 0 || !activeSession) return;
   for (const cmd of commands) {
     switch (cmd.type) {
@@ -565,21 +565,21 @@ function drawOverlayTag(ctx, text, anchorX, anchorY, bgColor, textColor, maxW, m
   ctx.fillText(text, tx + padX, ty + tagH / 2 + 0.5);
 }
 
-function renderActiveTrackOverlay() {
-  const canvas = $("active-track-canvas");
+function renderFollowModeOverlay() {
+  const canvas = $("follow-mode-canvas");
   if (!canvas) return;
-  const state = activeTrackMachine.getState();
+  const state = followModeMachine.getState();
   const visible =
-    state.phase !== ActiveTrackPhase.OFF &&
-    state.phase !== ActiveTrackPhase.INITIALIZING &&
+    state.phase !== FollowModePhase.OFF &&
+    state.phase !== FollowModePhase.INITIALIZING &&
     viewerState.connState === "LIVE";
   canvas.classList.toggle("hidden", !visible);
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
 
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const cssW = activeTrackVideoLayout?.cssW || Math.max(1, Math.round(canvas.width / dpr));
-  const cssH = activeTrackVideoLayout?.cssH || Math.max(1, Math.round(canvas.height / dpr));
+  const cssW = followModeVideoLayout?.cssW || Math.max(1, Math.round(canvas.width / dpr));
+  const cssH = followModeVideoLayout?.cssH || Math.max(1, Math.round(canvas.height / dpr));
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cssW, cssH);
   if (!visible) return;
@@ -589,9 +589,9 @@ function renderActiveTrackOverlay() {
     const y = obj.box.top * cssH;
     const w = Math.max(4, (obj.box.right - obj.box.left) * cssW);
     const h = Math.max(4, (obj.box.bottom - obj.box.top) * cssH);
-    const labelText = `${localizedActiveTrackLabel(obj.label)} ${Math.round(obj.score * 100)}%`;
+    const labelText = `${localizedFollowModeLabel(obj.label)} ${Math.round(obj.score * 100)}%`;
 
-    if (state.phase === ActiveTrackPhase.SELECTING) {
+    if (state.phase === FollowModePhase.SELECTING) {
       ctx.save();
       ctx.strokeStyle = "#00e5ff";
       ctx.lineWidth = 2;
@@ -601,7 +601,7 @@ function renderActiveTrackOverlay() {
       ctx.fill();
       drawOverlayTag(ctx, labelText, x, y, "rgba(0, 20, 26, 0.82)", "#00e5ff", cssW, cssH);
       ctx.restore();
-    } else if (state.phase === ActiveTrackPhase.TRACKING) {
+    } else if (state.phase === FollowModePhase.TRACKING) {
       const len = Math.min(24, Math.max(8, Math.min(w, h) * 0.25));
       ctx.save();
       ctx.strokeStyle = "#00e676";
@@ -621,7 +621,7 @@ function renderActiveTrackOverlay() {
       drawOverlayTag(ctx, labelText, x, y, "rgba(0, 28, 14, 0.82)", "#00e676", cssW, cssH);
       drawOverlayTag(
         ctx,
-        t("active_track_box_tap_to_untrack"),
+        t("follow_mode_box_tap_to_unfollow"),
         x,
         y + h,
         "rgba(0, 0, 0, 0.65)",
@@ -631,7 +631,7 @@ function renderActiveTrackOverlay() {
         true
       );
       ctx.restore();
-    } else if (state.phase === ActiveTrackPhase.LOST_GRACE) {
+    } else if (state.phase === FollowModePhase.LOST_GRACE) {
       ctx.save();
       ctx.strokeStyle = "#ffb300";
       ctx.lineWidth = 2.5;
@@ -641,7 +641,7 @@ function renderActiveTrackOverlay() {
       ctx.setLineDash([]);
       drawOverlayTag(ctx, labelText, x, y, "rgba(38, 24, 0, 0.82)", "#ffb300", cssW, cssH);
       ctx.restore();
-    } else if (state.phase === ActiveTrackPhase.PAUSED) {
+    } else if (state.phase === FollowModePhase.PAUSED) {
       const len = Math.min(24, Math.max(8, Math.min(w, h) * 0.25));
       ctx.save();
       ctx.strokeStyle = "#ffb300";
@@ -654,11 +654,11 @@ function renderActiveTrackOverlay() {
   }
 }
 
-function renderActiveTrackUi() {
+function renderFollowModeUi() {
   const s = gimbalState.status;
-  const state = activeTrackMachine.getState();
-  const trackOn = state.phase !== ActiveTrackPhase.OFF;
-  const toggleBtn = $("ctrl-active-track-btn");
+  const state = followModeMachine.getState();
+  const trackOn = state.phase !== FollowModePhase.OFF;
+  const toggleBtn = $("ctrl-follow-mode-btn");
   if (toggleBtn) {
     const canStart = s.state === "CONNECTED" && !s.asleep;
     toggleBtn.classList.toggle("hidden", !s.available);
@@ -667,115 +667,115 @@ function renderActiveTrackUi() {
     toggleBtn.disabled = s.available && gimbalState.panelOpen && !trackOn;
   }
 
-  const pill = $("active-track-pill");
+  const pill = $("follow-mode-pill");
   if (!pill) return;
-  const showPill = trackOn || state.notice !== ActiveTrackNotice.NONE || Boolean(activeTrackTransientHint);
+  const showPill = trackOn || state.notice !== FollowModeNotice.NONE || Boolean(followModeTransientHint);
   pill.classList.toggle("hidden", !showPill);
   if (!showPill) return;
 
-  const dot = $("active-track-dot");
-  dot.className = "active-track-dot";
-  if (state.phase === ActiveTrackPhase.INITIALIZING) dot.classList.add("spin");
+  const dot = $("follow-mode-dot");
+  dot.className = "follow-mode-dot";
+  if (state.phase === FollowModePhase.INITIALIZING) dot.classList.add("spin");
   else if (
-    state.phase === ActiveTrackPhase.LOST_GRACE ||
-    state.phase === ActiveTrackPhase.PAUSED ||
-    state.notice === ActiveTrackNotice.INIT_FAILED ||
-    (!trackOn && activeTrackTransientHint)
+    state.phase === FollowModePhase.LOST_GRACE ||
+    state.phase === FollowModePhase.PAUSED ||
+    state.notice === FollowModeNotice.INIT_FAILED ||
+    (!trackOn && followModeTransientHint)
   ) {
     dot.classList.add("warn");
-  } else if (state.phase === ActiveTrackPhase.TRACKING) {
+  } else if (state.phase === FollowModePhase.TRACKING) {
     dot.classList.add("live");
   }
 
   let statusText = "";
-  if (!trackOn && activeTrackTransientHint) {
-    statusText = activeTrackTransientHint;
-  } else if (state.notice === ActiveTrackNotice.INIT_FAILED) {
-    statusText = t("active_track_init_failed");
-  } else if (state.notice === ActiveTrackNotice.RETURNING_HOME) {
-    statusText = t("active_track_returning_home");
-  } else if (state.notice === ActiveTrackNotice.RETURNING_CENTER) {
-    statusText = t("active_track_returning_center");
-  } else if (state.notice === ActiveTrackNotice.TARGET_LOST) {
-    statusText = t("active_track_target_lost");
-  } else if (state.phase === ActiveTrackPhase.INITIALIZING) {
-    statusText = t("active_track_starting");
-  } else if (state.phase === ActiveTrackPhase.SELECTING) {
+  if (!trackOn && followModeTransientHint) {
+    statusText = followModeTransientHint;
+  } else if (state.notice === FollowModeNotice.INIT_FAILED) {
+    statusText = t("follow_mode_init_failed");
+  } else if (state.notice === FollowModeNotice.RETURNING_HOME) {
+    statusText = t("follow_mode_returning_home");
+  } else if (state.notice === FollowModeNotice.RETURNING_CENTER) {
+    statusText = t("follow_mode_returning_center");
+  } else if (state.notice === FollowModeNotice.TARGET_LOST) {
+    statusText = t("follow_mode_target_lost");
+  } else if (state.phase === FollowModePhase.INITIALIZING) {
+    statusText = t("follow_mode_starting");
+  } else if (state.phase === FollowModePhase.SELECTING) {
     statusText =
       state.visibleObjects.length === 0
-        ? t("active_track_looking_for_subjects")
-        : t("active_track_tap_to_track");
-  } else if (state.phase === ActiveTrackPhase.TRACKING) {
-    statusText = t("active_track_tracking_fmt", {
-      label: localizedActiveTrackLabel(state.activeLabel)
+        ? t("follow_mode_looking_for_subjects")
+        : t("follow_mode_tap_to_follow");
+  } else if (state.phase === FollowModePhase.TRACKING) {
+    statusText = t("follow_mode_following_fmt", {
+      label: localizedFollowModeLabel(state.activeLabel)
     });
-  } else if (state.phase === ActiveTrackPhase.LOST_GRACE) {
-    statusText = t("active_track_searching");
-  } else if (state.phase === ActiveTrackPhase.PAUSED) {
-    if (state.pauseReason === ActiveTrackPauseReason.HANDLE_ACTIVE) {
-      statusText = t("active_track_paused_handle");
-    } else if (state.pauseReason === ActiveTrackPauseReason.BUSY) {
-      statusText = t("active_track_paused_busy");
-    } else if (state.pauseReason === ActiveTrackPauseReason.ASLEEP) {
-      statusText = t("active_track_paused_asleep");
+  } else if (state.phase === FollowModePhase.LOST_GRACE) {
+    statusText = t("follow_mode_searching");
+  } else if (state.phase === FollowModePhase.PAUSED) {
+    if (state.pauseReason === FollowModePauseReason.HANDLE_ACTIVE) {
+      statusText = t("follow_mode_paused_handle");
+    } else if (state.pauseReason === FollowModePauseReason.BUSY) {
+      statusText = t("follow_mode_paused_busy");
+    } else if (state.pauseReason === FollowModePauseReason.ASLEEP) {
+      statusText = t("follow_mode_paused_asleep");
     } else {
-      statusText = t("active_track_paused_offline");
+      statusText = t("follow_mode_paused_offline");
     }
   }
-  $("active-track-status-text").textContent = statusText;
+  $("follow-mode-status-text").textContent = statusText;
 
-  const filterBtn = $("active-track-filter-btn");
-  const showFilter = state.phase === ActiveTrackPhase.SELECTING;
+  const filterBtn = $("follow-mode-filter-btn");
+  const showFilter = state.phase === FollowModePhase.SELECTING;
   filterBtn.classList.toggle("hidden", !showFilter);
   if (showFilter) {
     filterBtn.textContent = t(
-      state.classFilter === ActiveTrackClassFilter.SUBJECTS_ONLY
-        ? "active_track_filter_subjects"
-        : "active_track_filter_all"
+      state.classFilter === FollowModeClassFilter.SUBJECTS_ONLY
+        ? "follow_mode_filter_subjects"
+        : "follow_mode_filter_all"
     );
   }
 
-  const untrackBtn = $("active-track-untrack-btn");
-  const showUntrack =
-    state.phase === ActiveTrackPhase.TRACKING ||
-    state.phase === ActiveTrackPhase.LOST_GRACE ||
-    state.phase === ActiveTrackPhase.PAUSED;
-  untrackBtn.classList.toggle("hidden", !showUntrack);
+  const unfollowBtn = $("follow-mode-unfollow-btn");
+  const showUnfollow =
+    state.phase === FollowModePhase.TRACKING ||
+    state.phase === FollowModePhase.LOST_GRACE ||
+    state.phase === FollowModePhase.PAUSED;
+  unfollowBtn.classList.toggle("hidden", !showUnfollow);
 
-  const closeBtn = $("active-track-close-btn");
+  const closeBtn = $("follow-mode-close-btn");
   if (closeBtn) closeBtn.classList.toggle("hidden", !trackOn);
 
-  positionActiveTrackPill();
+  positionFollowModePill();
 }
 
-async function ensureActiveTrackDetector() {
-  if (activeTrackDetector) return activeTrackDetector;
-  if (activeTrackLoadPromise) return activeTrackLoadPromise;
-  activeTrackLoadPromise = (async () => {
-    const vision = await import(ACTIVE_TRACK_MODULE_URL);
-    const filesetResolver = await vision.FilesetResolver.forVisionTasks(ACTIVE_TRACK_WASM_DIR);
+async function ensureFollowModeDetector() {
+  if (followModeDetector) return followModeDetector;
+  if (followModeLoadPromise) return followModeLoadPromise;
+  followModeLoadPromise = (async () => {
+    const vision = await import(FOLLOW_MODE_MODULE_URL);
+    const filesetResolver = await vision.FilesetResolver.forVisionTasks(FOLLOW_MODE_WASM_DIR);
     const detector = await vision.ObjectDetector.createFromOptions(filesetResolver, {
       baseOptions: {
-        modelAssetPath: ACTIVE_TRACK_MODEL_URL,
+        modelAssetPath: FOLLOW_MODE_MODEL_URL,
         delegate: "CPU"
       },
       runningMode: "IMAGE",
       scoreThreshold: 0.28,
       maxResults: 12
     });
-    activeTrackDetector = detector;
+    followModeDetector = detector;
     return detector;
   })();
   try {
-    return await activeTrackLoadPromise;
+    return await followModeLoadPromise;
   } finally {
-    activeTrackLoadPromise = null;
+    followModeLoadPromise = null;
   }
 }
 
-function closeActiveTrackDetector() {
-  const det = activeTrackDetector;
-  activeTrackDetector = null;
+function closeFollowModeDetector() {
+  const det = followModeDetector;
+  followModeDetector = null;
   if (det && typeof det.close === "function") {
     try {
       det.close();
@@ -783,45 +783,45 @@ function closeActiveTrackDetector() {
   }
 }
 
-function stopActiveTrackTimers() {
-  if (activeTrackSampleTimer !== null) {
-    clearInterval(activeTrackSampleTimer);
-    activeTrackSampleTimer = null;
+function stopFollowModeTimers() {
+  if (followModeSampleTimer !== null) {
+    clearInterval(followModeSampleTimer);
+    followModeSampleTimer = null;
   }
-  if (activeTrackTickTimer !== null) {
-    clearInterval(activeTrackTickTimer);
-    activeTrackTickTimer = null;
+  if (followModeTickTimer !== null) {
+    clearInterval(followModeTickTimer);
+    followModeTickTimer = null;
   }
-  activeTrackSampling = false;
-  activeTrackLastSampleMs = 0;
+  followModeSampling = false;
+  followModeLastSampleMs = 0;
 }
 
-function turnOffActiveTrack({ sendStop = true, closeDetector = false } = {}) {
-  activeTrackRunToken += 1;
-  activeTrackConsecutiveErrors = 0;
-  stopActiveTrackTimers();
-  clearActiveTrackNoticeTimer();
-  clearActiveTrackTransientHint();
-  const cmds = activeTrackMachine.turnOff(sendStop);
-  dispatchActiveTrackCommands(cmds);
+function turnOffFollowMode({ sendStop = true, closeDetector = false } = {}) {
+  followModeRunToken += 1;
+  followModeConsecutiveErrors = 0;
+  stopFollowModeTimers();
+  clearFollowModeNoticeTimer();
+  clearFollowModeTransientHint();
+  const cmds = followModeMachine.turnOff(sendStop);
+  dispatchFollowModeCommands(cmds);
   if (closeDetector) {
-    closeActiveTrackDetector();
+    closeFollowModeDetector();
   }
-  renderActiveTrackOverlay();
-  renderActiveTrackUi();
+  renderFollowModeOverlay();
+  renderFollowModeUi();
   renderGimbalUi();
 }
 
-function sampleActiveTrackFrame() {
-  if (!isActiveTrackOn() || !activeTrackDetector || activeTrackSampling) return;
+function sampleFollowModeFrame() {
+  if (!isFollowModeOn() || !followModeDetector || followModeSampling) return;
   if (viewerState.connState !== "LIVE") return;
   const video = $("remote-video");
   if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
   const nowMs = performance.now();
-  if (nowMs - activeTrackLastSampleMs < ACTIVE_TRACK_SAMPLE_INTERVAL_MS) return;
+  if (nowMs - followModeLastSampleMs < FOLLOW_MODE_SAMPLE_INTERVAL_MS) return;
 
-  activeTrackSampling = true;
-  activeTrackLastSampleMs = nowMs;
+  followModeSampling = true;
+  followModeLastSampleMs = nowMs;
   try {
     const size = computeUprightFrameSize(
       video.videoWidth,
@@ -829,16 +829,16 @@ function sampleActiveTrackFrame() {
       viewerState.rotationDeg,
       320
     );
-    if (!activeTrackWorkCanvas) {
-      activeTrackWorkCanvas = document.createElement("canvas");
-      activeTrackWorkCtx = activeTrackWorkCanvas.getContext("2d", { willReadFrequently: false });
+    if (!followModeWorkCanvas) {
+      followModeWorkCanvas = document.createElement("canvas");
+      followModeWorkCtx = followModeWorkCanvas.getContext("2d", { willReadFrequently: false });
     }
-    if (!activeTrackWorkCtx) return;
-    if (activeTrackWorkCanvas.width !== size.width || activeTrackWorkCanvas.height !== size.height) {
-      activeTrackWorkCanvas.width = size.width;
-      activeTrackWorkCanvas.height = size.height;
+    if (!followModeWorkCtx) return;
+    if (followModeWorkCanvas.width !== size.width || followModeWorkCanvas.height !== size.height) {
+      followModeWorkCanvas.width = size.width;
+      followModeWorkCanvas.height = size.height;
     }
-    const ctx = activeTrackWorkCtx;
+    const ctx = followModeWorkCtx;
     const rot = size.rotationDeg;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, size.width, size.height);
@@ -848,7 +848,7 @@ function sampleActiveTrackFrame() {
     const drawH = rot === 90 || rot === 270 ? size.width : size.height;
     ctx.drawImage(video, -drawW / 2, -drawH / 2, drawW, drawH);
 
-    const result = activeTrackDetector.detect(activeTrackWorkCanvas);
+    const result = followModeDetector.detect(followModeWorkCanvas);
     const rawDetections = result?.detections || [];
     const normalized = [];
     for (const det of rawDetections) {
@@ -866,90 +866,90 @@ function sampleActiveTrackFrame() {
         }
       });
     }
-    const cmds = activeTrackMachine.onDetections(normalized, rot, performance.now());
-    activeTrackConsecutiveErrors = 0;
-    dispatchActiveTrackCommands(cmds);
-    if (activeTrackMachine.getState().notice !== ActiveTrackNotice.NONE) {
-      scheduleActiveTrackNoticeRefresh();
+    const cmds = followModeMachine.onDetections(normalized, rot, performance.now());
+    followModeConsecutiveErrors = 0;
+    dispatchFollowModeCommands(cmds);
+    if (followModeMachine.getState().notice !== FollowModeNotice.NONE) {
+      scheduleFollowModeNoticeRefresh();
     }
-    renderActiveTrackOverlay();
-    renderActiveTrackUi();
+    renderFollowModeOverlay();
+    renderFollowModeUi();
   } catch (err) {
-    activeTrackConsecutiveErrors += 1;
-    if (activeTrackConsecutiveErrors === 1 || activeTrackConsecutiveErrors % 10 === 0) {
-      logger.w("ActiveTrack", `Detection frame error (#${activeTrackConsecutiveErrors}): ${err?.message || err}`);
+    followModeConsecutiveErrors += 1;
+    if (followModeConsecutiveErrors === 1 || followModeConsecutiveErrors % 10 === 0) {
+      logger.w("FollowMode", `Detection frame error (#${followModeConsecutiveErrors}): ${err?.message || err}`);
     }
-    if (activeTrackConsecutiveErrors >= 10) {
-      turnOffActiveTrack({ sendStop: true, closeDetector: false });
-      showActiveTrackTransientHint(t("active_track_init_failed"));
+    if (followModeConsecutiveErrors >= 10) {
+      turnOffFollowMode({ sendStop: true, closeDetector: false });
+      showFollowModeTransientHint(t("follow_mode_init_failed"));
     }
   } finally {
-    activeTrackSampling = false;
+    followModeSampling = false;
   }
 }
 
-async function startActiveTrack() {
+async function startFollowMode() {
   if (!gimbalState.status.available || gimbalState.panelOpen) return;
   if (gimbalState.status.state !== "CONNECTED") {
-    showActiveTrackTransientHint(t("gimbal_status_offline"));
+    showFollowModeTransientHint(t("gimbal_status_offline"));
     return;
   }
   if (gimbalState.status.asleep) {
-    showActiveTrackTransientHint(t("gimbal_status_asleep"));
+    showFollowModeTransientHint(t("gimbal_status_asleep"));
     return;
   }
-  const runToken = ++activeTrackRunToken;
-  activeTrackConsecutiveErrors = 0;
-  clearActiveTrackNoticeTimer();
-  clearActiveTrackTransientHint();
-  dispatchActiveTrackCommands(activeTrackMachine.startInitializing(gimbalState.status));
-  renderActiveTrackOverlay();
-  renderActiveTrackUi();
+  const runToken = ++followModeRunToken;
+  followModeConsecutiveErrors = 0;
+  clearFollowModeNoticeTimer();
+  clearFollowModeTransientHint();
+  dispatchFollowModeCommands(followModeMachine.startInitializing(gimbalState.status));
+  renderFollowModeOverlay();
+  renderFollowModeUi();
   renderGimbalUi();
 
   try {
-    await ensureActiveTrackDetector();
+    await ensureFollowModeDetector();
   } catch (err) {
-    if (runToken !== activeTrackRunToken) return;
-    logger.e("ActiveTrack", `Failed to initialize detector: ${err?.message || err}`);
-    stopActiveTrackTimers();
-    activeTrackMachine.onDetectorFailed(performance.now());
-    scheduleActiveTrackNoticeRefresh();
-    renderActiveTrackOverlay();
-    renderActiveTrackUi();
+    if (runToken !== followModeRunToken) return;
+    logger.e("FollowMode", `Failed to initialize detector: ${err?.message || err}`);
+    stopFollowModeTimers();
+    followModeMachine.onDetectorFailed(performance.now());
+    scheduleFollowModeNoticeRefresh();
+    renderFollowModeOverlay();
+    renderFollowModeUi();
     renderGimbalUi();
     return;
   }
 
-  if (runToken !== activeTrackRunToken) {
+  if (runToken !== followModeRunToken) {
     if (!activeCamera || !gimbalState.status.available) {
-      closeActiveTrackDetector();
+      closeFollowModeDetector();
     }
     return;
   }
   if (!gimbalState.status.available || !activeCamera) {
-    turnOffActiveTrack({ sendStop: false, closeDetector: true });
+    turnOffFollowMode({ sendStop: false, closeDetector: true });
     return;
   }
 
-  activeTrackMachine.onDetectorReady();
-  renderActiveTrackOverlay();
-  renderActiveTrackUi();
+  followModeMachine.onDetectorReady();
+  renderFollowModeOverlay();
+  renderFollowModeUi();
   renderGimbalUi();
 
-  stopActiveTrackTimers();
-  activeTrackSampleTimer = setInterval(sampleActiveTrackFrame, 60);
-  activeTrackTickTimer = setInterval(() => {
-    if (!isActiveTrackOn()) return;
-    const cmds = activeTrackMachine.onTick(performance.now());
-    dispatchActiveTrackCommands(cmds);
-    if (activeTrackMachine.getState().notice !== ActiveTrackNotice.NONE) {
-      scheduleActiveTrackNoticeRefresh();
+  stopFollowModeTimers();
+  followModeSampleTimer = setInterval(sampleFollowModeFrame, 60);
+  followModeTickTimer = setInterval(() => {
+    if (!isFollowModeOn()) return;
+    const cmds = followModeMachine.onTick(performance.now());
+    dispatchFollowModeCommands(cmds);
+    if (followModeMachine.getState().notice !== FollowModeNotice.NONE) {
+      scheduleFollowModeNoticeRefresh();
     }
-    renderActiveTrackOverlay();
-    renderActiveTrackUi();
+    renderFollowModeOverlay();
+    renderFollowModeUi();
   }, 250);
-  sampleActiveTrackFrame();
+  sampleFollowModeFrame();
 }
 
 function renderGimbalUi() {
@@ -958,7 +958,7 @@ function renderGimbalUi() {
   const overlay = $("gimbal-overlay");
   if (!toggleBtn || !overlay) return;
 
-  const trackOn = isActiveTrackOn();
+  const trackOn = isFollowModeOn();
   toggleBtn.classList.toggle("hidden", !s.available);
   const isConnected = s.state === "CONNECTED";
   toggleBtn.classList.toggle("dimmed", s.available && !isConnected);
@@ -1071,8 +1071,8 @@ function renderViewerHud() {
   $("ctrl-ptt-label").textContent = t(viewerState.isPttActive ? "ctrl_ptt_active" : "ctrl_ptt_idle");
 
   renderGimbalUi();
-  renderActiveTrackUi();
-  positionActiveTrackPill();
+  renderFollowModeUi();
+  positionFollowModePill();
 }
 
 function renderCenterOverlay() {
@@ -1323,7 +1323,7 @@ function openViewer(cam) {
   };
   gimbalKeysHeld.clear();
   stopGimbalMotion();
-  turnOffActiveTrack({ sendStop: false, closeDetector: false });
+  turnOffFollowMode({ sendStop: false, closeDetector: false });
 
   if (!viewerHistoryPushed) {
     try {
@@ -1356,7 +1356,7 @@ function openViewer(cam) {
         clearTimeout(hudHideTimer);
         viewerState.hudVisible = true;
         if (state !== "STARTING_STREAM") {
-          turnOffActiveTrack({ sendStop: false, closeDetector: false });
+          turnOffFollowMode({ sendStop: false, closeDetector: false });
           gimbalKeysHeld.clear();
           gimbalPointerId = null;
           gimbalHoldTriggered = false;
@@ -1424,15 +1424,15 @@ function openViewer(cam) {
             error: cmd.error
           };
           if (!cmd.available) {
-            turnOffActiveTrack({ sendStop: false, closeDetector: true });
+            turnOffFollowMode({ sendStop: false, closeDetector: true });
             gimbalState.panelOpen = false;
             gimbalKeysHeld.clear();
             gimbalPointerId = null;
             gimbalHoldTriggered = false;
             stopGimbalMotion();
           } else {
-            dispatchActiveTrackCommands(
-              activeTrackMachine.onGimbalStatus(gimbalState.status, performance.now())
+            dispatchFollowModeCommands(
+              followModeMachine.onGimbalStatus(gimbalState.status, performance.now())
             );
             if (!isGimbalControlsEnabled()) {
               gimbalKeysHeld.clear();
@@ -1446,8 +1446,8 @@ function openViewer(cam) {
             }
           }
           renderGimbalUi();
-          renderActiveTrackUi();
-          renderActiveTrackOverlay();
+          renderFollowModeUi();
+          renderFollowModeOverlay();
           break;
         default:
           break;
@@ -1478,7 +1478,7 @@ function openViewer(cam) {
 
 async function exitViewer({ fromPopState = false } = {}) {
   clearTimeout(hudHideTimer);
-  turnOffActiveTrack({ sendStop: true, closeDetector: true });
+  turnOffFollowMode({ sendStop: true, closeDetector: true });
   gimbalKeysHeld.clear();
   stopGimbalMotion();
   gimbalState.panelOpen = false;
@@ -1893,14 +1893,14 @@ function wireEvents() {
 
   // OM7 Gimbal overlay controls
   $("ctrl-gimbal-btn").addEventListener("click", () => {
-    if (isActiveTrackOn()) return;
+    if (isFollowModeOn()) return;
     gimbalState.panelOpen = !gimbalState.panelOpen;
     if (!gimbalState.panelOpen) {
       gimbalKeysHeld.clear();
       stopGimbalMotion();
     }
     renderGimbalUi();
-    renderActiveTrackUi();
+    renderFollowModeUi();
     resetHudAutoHide();
   });
   $("gimbal-close-btn").addEventListener("click", () => {
@@ -1908,7 +1908,7 @@ function wireEvents() {
     gimbalKeysHeld.clear();
     stopGimbalMotion();
     renderGimbalUi();
-    renderActiveTrackUi();
+    renderFollowModeUi();
   });
   for (const chip of document.querySelectorAll(".gimbal-speed-chip")) {
     chip.addEventListener("click", () => {
@@ -2008,53 +2008,53 @@ function wireEvents() {
     });
   }
 
-  $("ctrl-active-track-btn").addEventListener("click", () => {
-    if (isActiveTrackOn()) {
-      turnOffActiveTrack({ sendStop: true, closeDetector: false });
+  $("ctrl-follow-mode-btn").addEventListener("click", () => {
+    if (isFollowModeOn()) {
+      turnOffFollowMode({ sendStop: true, closeDetector: false });
     } else {
-      startActiveTrack();
+      startFollowMode();
     }
     resetHudAutoHide();
   });
-  $("active-track-filter-btn").addEventListener("click", () => {
-    const cur = activeTrackMachine.getState().classFilter;
-    activeTrackMachine.setClassFilter(
-      cur === ActiveTrackClassFilter.SUBJECTS_ONLY
-        ? ActiveTrackClassFilter.ALL_OBJECTS
-        : ActiveTrackClassFilter.SUBJECTS_ONLY
+  $("follow-mode-filter-btn").addEventListener("click", () => {
+    const cur = followModeMachine.getState().classFilter;
+    followModeMachine.setClassFilter(
+      cur === FollowModeClassFilter.SUBJECTS_ONLY
+        ? FollowModeClassFilter.ALL_OBJECTS
+        : FollowModeClassFilter.SUBJECTS_ONLY
     );
-    renderActiveTrackUi();
-    renderActiveTrackOverlay();
+    renderFollowModeUi();
+    renderFollowModeOverlay();
     resetHudAutoHide();
   });
-  $("active-track-untrack-btn").addEventListener("click", () => {
-    dispatchActiveTrackCommands(activeTrackMachine.untrackManual());
-    renderActiveTrackUi();
-    renderActiveTrackOverlay();
+  $("follow-mode-unfollow-btn").addEventListener("click", () => {
+    dispatchFollowModeCommands(followModeMachine.untrackManual());
+    renderFollowModeUi();
+    renderFollowModeOverlay();
     resetHudAutoHide();
   });
-  $("active-track-close-btn").addEventListener("click", () => {
-    turnOffActiveTrack({ sendStop: true, closeDetector: false });
+  $("follow-mode-close-btn").addEventListener("click", () => {
+    turnOffFollowMode({ sendStop: true, closeDetector: false });
     resetHudAutoHide();
   });
-  $("active-track-canvas").addEventListener("click", (e) => {
-    if (!isActiveTrackOn() || viewerState.connState !== "LIVE") return;
-    const canvas = $("active-track-canvas");
+  $("follow-mode-canvas").addEventListener("click", (e) => {
+    if (!isFollowModeOn() || viewerState.connState !== "LIVE") return;
+    const canvas = $("follow-mode-canvas");
     const rect = canvas.getBoundingClientRect();
     if (!rect || rect.width <= 0 || rect.height <= 0) return;
     const nx = (e.clientX - rect.left) / rect.width;
     const ny = (e.clientY - rect.top) / rect.height;
     const slopX = 12 / rect.width;
     const slopY = 12 / rect.height;
-    const res = activeTrackMachine.onOverlayTap(nx, ny, slopX, slopY);
+    const res = followModeMachine.onOverlayTap(nx, ny, slopX, slopY);
     if (!res.consumed) return;
     e.stopPropagation();
     try {
       navigator.vibrate?.(20);
     } catch (_) {}
-    dispatchActiveTrackCommands(res.commands);
-    renderActiveTrackUi();
-    renderActiveTrackOverlay();
+    dispatchFollowModeCommands(res.commands);
+    renderFollowModeUi();
+    renderFollowModeOverlay();
     resetHudAutoHide();
   });
 
@@ -2087,9 +2087,9 @@ function wireEvents() {
         closeSettingsView();
         return;
       }
-      if (activeCamera && isActiveTrackOn()) {
+      if (activeCamera && isFollowModeOn()) {
         e.preventDefault();
-        turnOffActiveTrack({ sendStop: true, closeDetector: false });
+        turnOffFollowMode({ sendStop: true, closeDetector: false });
         return;
       }
       if (activeCamera && gimbalState.panelOpen) {
@@ -2163,7 +2163,7 @@ function wireEvents() {
   window.addEventListener("online", () => signaling.handleNetworkOnline());
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
-      turnOffActiveTrack({ sendStop: true, closeDetector: false });
+      turnOffFollowMode({ sendStop: true, closeDetector: false });
       gimbalKeysHeld.clear();
       gimbalPointerId = null;
       stopGimbalMotion();
@@ -2181,7 +2181,7 @@ function wireEvents() {
     }
   });
   window.addEventListener("pagehide", () => {
-    turnOffActiveTrack({ sendStop: true, closeDetector: true });
+    turnOffFollowMode({ sendStop: true, closeDetector: true });
     gimbalKeysHeld.clear();
     stopGimbalMotion();
     activeSession?.stopPtt();

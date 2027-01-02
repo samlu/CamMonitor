@@ -65,12 +65,12 @@ import com.a0soft.gphone.camonitor.service.CameraMonitorService
 import com.a0soft.gphone.camonitor.ui.common.AudioRoutingManager
 import com.a0soft.gphone.camonitor.ui.common.TooltipIconButton
 import android.widget.Toast
-import com.a0soft.gphone.camonitor.data.tracking.ActiveTrackClassFilter
-import com.a0soft.gphone.camonitor.data.tracking.ActiveTrackController
-import com.a0soft.gphone.camonitor.data.tracking.ActiveTrackNotice
-import com.a0soft.gphone.camonitor.data.tracking.ActiveTrackPhase
-import com.a0soft.gphone.camonitor.ui.tracking.ActiveTrackOverlay
-import com.a0soft.gphone.camonitor.ui.tracking.ActiveTrackStatusPill
+import com.a0soft.gphone.camonitor.data.tracking.FollowModeClassFilter
+import com.a0soft.gphone.camonitor.data.tracking.FollowModeController
+import com.a0soft.gphone.camonitor.data.tracking.FollowModeNotice
+import com.a0soft.gphone.camonitor.data.tracking.FollowModePhase
+import com.a0soft.gphone.camonitor.ui.tracking.FollowModeOverlay
+import com.a0soft.gphone.camonitor.ui.tracking.FollowModeStatusPill
 import com.a0soft.gphone.camonitor.ui.gimbal.GimbalOverlayCard
 import com.a0soft.gphone.camonitor.ui.home.CameraConnectionHistory
 import com.a0soft.gphone.camonitor.ui.home.sanitizeDeviceName
@@ -204,8 +204,8 @@ fun ViewerModeScreen(
             .contains("viewer_gimbal_speed_${targetCamera?.deviceId ?: ""}")
         mutableStateOf(hasLocal)
     }
-    val activeTrackController = remember(targetCamera?.deviceId) {
-        ActiveTrackController(
+    val followModeController = remember(targetCamera?.deviceId) {
+        FollowModeController(
             context = context,
             onSendCommand = { cmd ->
                 targetCamera?.let { cam ->
@@ -214,36 +214,36 @@ fun ViewerModeScreen(
             }
         )
     }
-    DisposableEffect(activeTrackController) {
+    DisposableEffect(followModeController) {
         onDispose {
-            activeTrackController.dispose()
+            followModeController.dispose()
         }
     }
-    val activeTrackUiState by activeTrackController.uiState.collectAsState()
-    val isActiveTrackOn = activeTrackUiState.phase != ActiveTrackPhase.OFF
+    val followModeUiState by followModeController.uiState.collectAsState()
+    val isFollowModeOn = followModeUiState.phase != FollowModePhase.OFF
     val density = LocalDensity.current
     var topHudHeightPx by remember { mutableIntStateOf(0) }
     var compactBatteryHeightPx by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(rotationDegrees, activeTrackController) {
-        activeTrackController.currentUserRotationDeg = rotationDegrees.toInt()
+    LaunchedEffect(rotationDegrees, followModeController) {
+        followModeController.currentUserRotationDeg = rotationDegrees.toInt()
     }
 
-    val activeTrackInitFailedMsg = stringResource(R.string.active_track_init_failed)
-    LaunchedEffect(activeTrackUiState.notice, activeTrackInitFailedMsg) {
-        if (activeTrackUiState.notice == ActiveTrackNotice.INIT_FAILED) {
+    val followModeInitFailedMsg = stringResource(R.string.follow_mode_init_failed)
+    LaunchedEffect(followModeUiState.notice, followModeInitFailedMsg) {
+        if (followModeUiState.notice == FollowModeNotice.INIT_FAILED) {
             Toast.makeText(
                 context,
-                activeTrackInitFailedMsg,
+                followModeInitFailedMsg,
                 Toast.LENGTH_SHORT
             ).show()
         }
     }
 
-    DisposableEffect(activeTrackController, isActiveTrackOn) {
-        if (isActiveTrackOn) {
+    DisposableEffect(followModeController, isFollowModeOn) {
+        if (isFollowModeOn) {
             webRtcManager.remoteFrameSampler = { frame, effRot ->
-                activeTrackController.onVideoFrame(frame, effRot)
+                followModeController.onVideoFrame(frame, effRot)
             }
         } else {
             webRtcManager.remoteFrameSampler = null
@@ -289,7 +289,7 @@ fun ViewerModeScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
-                activeTrackController.turnOff(sendStop = true)
+                followModeController.turnOff(sendStop = true)
             } else if (event == Lifecycle.Event.ON_RESUME) {
                 val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 if (hasMic) {
@@ -317,7 +317,7 @@ fun ViewerModeScreen(
     var activePeerGeneration by remember(targetCamera?.deviceId) { mutableLongStateOf(0L) }
 
     fun resetGimbalState(sendStop: Boolean = false) {
-        activeTrackController.turnOff(sendStop = sendStop)
+        followModeController.turnOff(sendStop = sendStop)
         if (sendStop && (isGimbalDragging || isGimbalPanelOpen)) {
             targetCamera?.let {
                 webRtcManager.sendDataChannelCommand(it.deviceId, ControlCommand.GimbalStop)
@@ -743,7 +743,7 @@ fun ViewerModeScreen(
                 }
                 is ControlCommand.GimbalStatus -> {
                     gimbalStatus = cmd
-                    activeTrackController.onGimbalStatus(cmd)
+                    followModeController.onGimbalStatus(cmd)
                     if (!cmd.available) {
                         isGimbalPanelOpen = false
                         isGimbalDragging = false
@@ -960,12 +960,12 @@ fun ViewerModeScreen(
             modifier = Modifier.size(viewWidth, viewHeight)
         )
 
-        // Pixel-aligned ActiveTrack bounding box overlay (intercepts box taps without hiding HUD)
-        if (isActiveTrackOn) {
-            ActiveTrackOverlay(
-                state = activeTrackUiState,
+        // Pixel-aligned FollowMode bounding box overlay (intercepts box taps without hiding HUD)
+        if (isFollowModeOn) {
+            FollowModeOverlay(
+                state = followModeUiState,
                 onOverlayTap = { nx, ny, slopX, slopY ->
-                    activeTrackController.onOverlayTap(nx, ny, slopX, slopY)
+                    followModeController.onOverlayTap(nx, ny, slopX, slopY)
                 },
                 onTapEmpty = { isControlsVisible = !isControlsVisible },
                 onDoubleTapEmpty = { isAspectFit = !isAspectFit },
@@ -1291,7 +1291,7 @@ fun ViewerModeScreen(
 
                 if (gimbalStatus.available) {
                     val isGimbalOnline = gimbalStatus.state == ControlCommand.GimbalStatus.STATE_CONNECTED
-                    val canStartActiveTrack = isGimbalOnline && !gimbalStatus.asleep
+                    val canStartFollowMode = isGimbalOnline && !gimbalStatus.asleep
                     val gimbalOfflineToastMsg = stringResource(R.string.gimbal_status_offline)
                     val gimbalAsleepToastMsg = stringResource(R.string.gimbal_status_asleep)
 
@@ -1308,12 +1308,12 @@ fun ViewerModeScreen(
                             rotateButton()
                             aspectButton()
 
-                            // Gimbal Control Toggle Button (disabled while ActiveTrack is ON)
+                            // Gimbal Control Toggle Button (disabled while FollowMode is ON)
                             val gimbalLabel = stringResource(R.string.gimbal_cd_toggle)
                             TooltipIconButton(label = gimbalLabel, above = true) {
                                 FilledTonalIconToggleButton(
                                     checked = isGimbalPanelOpen,
-                                    enabled = !isActiveTrackOn,
+                                    enabled = !isFollowModeOn,
                                     onCheckedChange = { open ->
                                         isGimbalPanelOpen = open
                                         if (!open) {
@@ -1325,7 +1325,7 @@ fun ViewerModeScreen(
                                     },
                                     modifier = Modifier.alpha(
                                         when {
-                                            isActiveTrackOn -> 0.35f
+                                            isFollowModeOn -> 0.35f
                                             isGimbalOnline -> 1f
                                             else -> 0.45f
                                         }
@@ -1338,11 +1338,11 @@ fun ViewerModeScreen(
                                 }
                             }
 
-                            // ActiveTrack Toggle Button (disabled while manual Gimbal panel is open)
-                            val activeTrackLabel = stringResource(R.string.active_track_cd_toggle)
-                            TooltipIconButton(label = activeTrackLabel, above = true) {
+                            // FollowMode Toggle Button (disabled while manual Gimbal panel is open)
+                            val followModeLabel = stringResource(R.string.follow_mode_cd_toggle)
+                            TooltipIconButton(label = followModeLabel, above = true) {
                                 FilledTonalIconToggleButton(
-                                    checked = isActiveTrackOn,
+                                    checked = isFollowModeOn,
                                     enabled = !isGimbalPanelOpen,
                                     onCheckedChange = { enable ->
                                         if (enable) {
@@ -1361,23 +1361,23 @@ fun ViewerModeScreen(
                                             } else {
                                                 isGimbalPanelOpen = false
                                                 isGimbalDragging = false
-                                                activeTrackController.turnOn(gimbalStatus)
+                                                followModeController.turnOn(gimbalStatus)
                                             }
                                         } else {
-                                            activeTrackController.turnOff(sendStop = true)
+                                            followModeController.turnOff(sendStop = true)
                                         }
                                     },
                                     modifier = Modifier.alpha(
                                         when {
                                             isGimbalPanelOpen -> 0.35f
-                                            canStartActiveTrack -> 1f
+                                            canStartFollowMode -> 1f
                                             else -> 0.45f
                                         }
                                     )
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.CenterFocusStrong,
-                                        contentDescription = activeTrackLabel
+                                        contentDescription = followModeLabel
                                     )
                                 }
                             }
@@ -1403,8 +1403,8 @@ fun ViewerModeScreen(
             }
         }
 
-        // Floating ActiveTrack Status Pill (stays visible when HUD auto-hides while ActiveTrack is ON)
-        if (isActiveTrackOn) {
+        // Floating FollowMode Status Pill (stays visible when HUD auto-hides while FollowMode is ON)
+        if (isFollowModeOn) {
             val statusPillTopPadding = if (isControlsVisible) {
                 val topHudDp = if (topHudHeightPx > 0) with(density) { topHudHeightPx.toDp() } else 96.dp
                 16.dp + topHudDp + 8.dp
@@ -1412,18 +1412,18 @@ fun ViewerModeScreen(
                 val compactBatDp = if (compactBatteryHeightPx > 0) with(density) { compactBatteryHeightPx.toDp() } else 28.dp
                 12.dp + compactBatDp + 8.dp
             }
-            ActiveTrackStatusPill(
-                state = activeTrackUiState,
+            FollowModeStatusPill(
+                state = followModeUiState,
                 onToggleFilter = {
-                    val next = if (activeTrackUiState.classFilter == ActiveTrackClassFilter.SUBJECTS_ONLY) {
-                        ActiveTrackClassFilter.ALL_OBJECTS
+                    val next = if (followModeUiState.classFilter == FollowModeClassFilter.SUBJECTS_ONLY) {
+                        FollowModeClassFilter.ALL_OBJECTS
                     } else {
-                        ActiveTrackClassFilter.SUBJECTS_ONLY
+                        FollowModeClassFilter.SUBJECTS_ONLY
                     }
-                    activeTrackController.setClassFilter(next)
+                    followModeController.setClassFilter(next)
                 },
-                onUntrack = { activeTrackController.untrackManual() },
-                onClose = { activeTrackController.turnOff(sendStop = true) },
+                onUntrack = { followModeController.untrackManual() },
+                onClose = { followModeController.turnOff(sendStop = true) },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .safeDrawingPadding()
@@ -1432,7 +1432,7 @@ fun ViewerModeScreen(
         }
 
         // Floating OM7 Gimbal Joystick Overlay (remains visible while open even when HUD auto-hides)
-        if (isGimbalPanelOpen && gimbalStatus.available && !isActiveTrackOn) {
+        if (isGimbalPanelOpen && gimbalStatus.available && !isFollowModeOn) {
             val isLand = containerWidth > containerHeight
             val gimbalBottomPadding = when {
                 !isControlsVisible -> if (isLand) 12.dp else 16.dp

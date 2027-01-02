@@ -73,7 +73,7 @@ class MediaPipeObjectDetector(
     }
 
     companion object {
-        private const val TAG = "ActiveTrack"
+        private const val TAG = "FollowMode"
         const val DEFAULT_MODEL_ASSET_PATH = "models/efficientdet_lite0_int8.tflite"
         const val DEFAULT_SCORE_THRESHOLD = 0.28f
         const val DEFAULT_MAX_RESULTS = 12

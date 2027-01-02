@@ -46,12 +46,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.a0soft.gphone.camonitor.R
-import com.a0soft.gphone.camonitor.data.tracking.ActiveTrackClassFilter
-import com.a0soft.gphone.camonitor.data.tracking.ActiveTrackNotice
-import com.a0soft.gphone.camonitor.data.tracking.ActiveTrackPauseReason
-import com.a0soft.gphone.camonitor.data.tracking.ActiveTrackPhase
-import com.a0soft.gphone.camonitor.data.tracking.ActiveTrackServoController
-import com.a0soft.gphone.camonitor.data.tracking.ActiveTrackUiState
+import com.a0soft.gphone.camonitor.data.tracking.FollowModeClassFilter
+import com.a0soft.gphone.camonitor.data.tracking.FollowModeNotice
+import com.a0soft.gphone.camonitor.data.tracking.FollowModePauseReason
+import com.a0soft.gphone.camonitor.data.tracking.FollowModePhase
+import com.a0soft.gphone.camonitor.data.tracking.FollowModeServoController
+import com.a0soft.gphone.camonitor.data.tracking.FollowModeUiState
 import com.a0soft.gphone.camonitor.ui.theme.CyanPrimary
 import com.a0soft.gphone.camonitor.ui.theme.StatusLive
 import com.a0soft.gphone.camonitor.ui.theme.StatusWarning
@@ -63,8 +63,8 @@ import kotlin.math.roundToInt
  * Taps inside boxes select or untrack without toggling HUD visibility; empty taps delegate through.
  */
 @Composable
-fun ActiveTrackOverlay(
-    state: ActiveTrackUiState,
+fun FollowModeOverlay(
+    state: FollowModeUiState,
     onOverlayTap: (nx: Float, ny: Float, slopX: Float, slopY: Float) -> Boolean,
     onTapEmpty: () -> Unit,
     onDoubleTapEmpty: () -> Unit,
@@ -97,15 +97,15 @@ fun ActiveTrackOverlay(
         fontWeight = FontWeight.Medium
     )
 
-    val trackingPrefix = stringResource(R.string.active_track_tracking_fmt)
-    val untrackHint = stringResource(R.string.active_track_box_tap_to_untrack)
+    val followingPrefix = stringResource(R.string.follow_mode_following_fmt)
+    val unfollowHint = stringResource(R.string.follow_mode_box_tap_to_unfollow)
 
     // Pre-localize labels for visible objects during composition.
     val labelsByTrackId = state.visibleObjects.associate { obj ->
         val baseLabel = localizedCocoLabel(obj.label)
         val text = when (state.phase) {
-            ActiveTrackPhase.SELECTING -> "$baseLabel ${(obj.score * 100f).roundToInt().coerceIn(0, 100)}%"
-            else -> trackingPrefix.format(baseLabel)
+            FollowModePhase.SELECTING -> "$baseLabel ${(obj.score * 100f).roundToInt().coerceIn(0, 100)}%"
+            else -> followingPrefix.format(baseLabel)
         }
         obj.trackId to text
     }
@@ -148,7 +148,7 @@ fun ActiveTrackOverlay(
             val labelText = labelsByTrackId[obj.trackId] ?: continue
 
             when (state.phase) {
-                ActiveTrackPhase.SELECTING -> {
+                FollowModePhase.SELECTING -> {
                     drawRoundRect(
                         color = CyanPrimary.copy(alpha = 0.10f),
                         topLeft = Offset(left, top),
@@ -175,7 +175,7 @@ fun ActiveTrackOverlay(
                     )
                 }
 
-                ActiveTrackPhase.TRACKING -> {
+                FollowModePhase.TRACKING -> {
                     drawCornerBrackets(
                         left = left,
                         top = top,
@@ -185,7 +185,7 @@ fun ActiveTrackOverlay(
                         strokeWidth = trackStrokePx,
                         armLength = bracketLenPx.coerceAtMost(minOf(rectW, rectH) * 0.35f)
                     )
-                    val (fx, fy) = ActiveTrackServoController.framingPoint(obj.box, obj.label)
+                    val (fx, fy) = FollowModeServoController.framingPoint(obj.box, obj.label)
                     val reticleCenter = Offset(fx * canvasW, fy * canvasH)
                     drawCircle(
                         color = StatusLive.copy(alpha = 0.28f),
@@ -210,7 +210,7 @@ fun ActiveTrackOverlay(
                     )
                     drawBottomHintPill(
                         textMeasurer = textMeasurer,
-                        text = untrackHint,
+                        text = unfollowHint,
                         style = hintStyle,
                         centerX = left + rectW * 0.5f,
                         boxBottomY = top + rectH,
@@ -220,7 +220,7 @@ fun ActiveTrackOverlay(
                     )
                 }
 
-                ActiveTrackPhase.LOST_GRACE -> {
+                FollowModePhase.LOST_GRACE -> {
                     drawRoundRect(
                         color = StatusWarning.copy(alpha = 0.90f),
                         topLeft = Offset(left, top),
@@ -244,7 +244,7 @@ fun ActiveTrackOverlay(
                     )
                 }
 
-                ActiveTrackPhase.PAUSED -> {
+                FollowModePhase.PAUSED -> {
                     drawCornerBrackets(
                         left = left,
                         top = top,
@@ -364,11 +364,11 @@ private fun DrawScope.drawBottomHintPill(
 }
 
 /**
- * Compact floating status pill shown while ActiveTrack is ON (persists when HUD auto-hides).
+ * Compact floating status pill shown while FollowMode is ON (persists when HUD auto-hides).
  */
 @Composable
-fun ActiveTrackStatusPill(
-    state: ActiveTrackUiState,
+fun FollowModeStatusPill(
+    state: FollowModeUiState,
     onToggleFilter: () -> Unit,
     onUntrack: () -> Unit,
     onClose: () -> Unit,
@@ -377,25 +377,25 @@ fun ActiveTrackStatusPill(
     val activeLabel = state.activeLabel?.let { localizedCocoLabel(it) } ?: ""
 
     val statusText = when {
-        state.notice == ActiveTrackNotice.RETURNING_HOME -> stringResource(R.string.active_track_returning_home)
-        state.notice == ActiveTrackNotice.RETURNING_CENTER -> stringResource(R.string.active_track_returning_center)
-        state.phase == ActiveTrackPhase.INITIALIZING -> stringResource(R.string.active_track_starting)
-        state.phase == ActiveTrackPhase.LOST_GRACE -> stringResource(R.string.active_track_searching)
-        state.phase == ActiveTrackPhase.PAUSED -> when (state.pauseReason) {
-            ActiveTrackPauseReason.HANDLE_ACTIVE -> stringResource(R.string.active_track_paused_handle)
-            ActiveTrackPauseReason.BUSY -> stringResource(R.string.active_track_paused_busy)
-            ActiveTrackPauseReason.ASLEEP -> stringResource(R.string.active_track_paused_asleep)
-            else -> stringResource(R.string.active_track_paused_offline)
+        state.notice == FollowModeNotice.RETURNING_HOME -> stringResource(R.string.follow_mode_returning_home)
+        state.notice == FollowModeNotice.RETURNING_CENTER -> stringResource(R.string.follow_mode_returning_center)
+        state.phase == FollowModePhase.INITIALIZING -> stringResource(R.string.follow_mode_starting)
+        state.phase == FollowModePhase.LOST_GRACE -> stringResource(R.string.follow_mode_searching)
+        state.phase == FollowModePhase.PAUSED -> when (state.pauseReason) {
+            FollowModePauseReason.HANDLE_ACTIVE -> stringResource(R.string.follow_mode_paused_handle)
+            FollowModePauseReason.BUSY -> stringResource(R.string.follow_mode_paused_busy)
+            FollowModePauseReason.ASLEEP -> stringResource(R.string.follow_mode_paused_asleep)
+            else -> stringResource(R.string.follow_mode_paused_offline)
         }
-        state.phase == ActiveTrackPhase.TRACKING -> stringResource(R.string.active_track_tracking_fmt, activeLabel)
-        state.notice == ActiveTrackNotice.TARGET_LOST -> stringResource(R.string.active_track_target_lost)
-        state.visibleObjects.isEmpty() -> stringResource(R.string.active_track_looking_for_subjects)
-        else -> stringResource(R.string.active_track_tap_to_track)
+        state.phase == FollowModePhase.TRACKING -> stringResource(R.string.follow_mode_following_fmt, activeLabel)
+        state.notice == FollowModeNotice.TARGET_LOST -> stringResource(R.string.follow_mode_target_lost)
+        state.visibleObjects.isEmpty() -> stringResource(R.string.follow_mode_looking_for_subjects)
+        else -> stringResource(R.string.follow_mode_tap_to_follow)
     }
 
     val dotColor = when (state.phase) {
-        ActiveTrackPhase.TRACKING -> StatusLive
-        ActiveTrackPhase.LOST_GRACE, ActiveTrackPhase.PAUSED -> StatusWarning
+        FollowModePhase.TRACKING -> StatusLive
+        FollowModePhase.LOST_GRACE, FollowModePhase.PAUSED -> StatusWarning
         else -> CyanPrimary
     }
 
@@ -409,7 +409,7 @@ fun ActiveTrackStatusPill(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (state.phase == ActiveTrackPhase.INITIALIZING) {
+            if (state.phase == FollowModePhase.INITIALIZING) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(14.dp),
                     strokeWidth = 2.dp,
@@ -432,10 +432,10 @@ fun ActiveTrackStatusPill(
                 modifier = Modifier.weight(1f, fill = false)
             )
 
-            if (state.phase == ActiveTrackPhase.SELECTING) {
+            if (state.phase == FollowModePhase.SELECTING) {
                 val filterLabel = when (state.classFilter) {
-                    ActiveTrackClassFilter.SUBJECTS_ONLY -> stringResource(R.string.active_track_filter_subjects)
-                    ActiveTrackClassFilter.ALL_OBJECTS -> stringResource(R.string.active_track_filter_all)
+                    FollowModeClassFilter.SUBJECTS_ONLY -> stringResource(R.string.follow_mode_filter_subjects)
+                    FollowModeClassFilter.ALL_OBJECTS -> stringResource(R.string.follow_mode_filter_all)
                 }
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
@@ -450,16 +450,16 @@ fun ActiveTrackStatusPill(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
-            } else if (state.phase == ActiveTrackPhase.TRACKING ||
-                state.phase == ActiveTrackPhase.LOST_GRACE ||
-                state.phase == ActiveTrackPhase.PAUSED
+            } else if (state.phase == FollowModePhase.TRACKING ||
+                state.phase == FollowModePhase.LOST_GRACE ||
+                state.phase == FollowModePhase.PAUSED
             ) {
                 TextButton(
                     onClick = onUntrack,
                     modifier = Modifier.padding(0.dp)
                 ) {
                     Text(
-                        text = stringResource(R.string.active_track_untrack),
+                        text = stringResource(R.string.follow_mode_unfollow),
                         style = MaterialTheme.typography.labelMedium,
                         color = CyanPrimary
                     )
@@ -472,7 +472,7 @@ fun ActiveTrackStatusPill(
             ) {
                 Icon(
                     imageVector = Icons.Default.Close,
-                    contentDescription = stringResource(R.string.active_track_cd_close),
+                    contentDescription = stringResource(R.string.follow_mode_cd_close),
                     tint = Color.LightGray,
                     modifier = Modifier.size(16.dp)
                 )
@@ -485,11 +485,11 @@ fun ActiveTrackStatusPill(
 fun localizedCocoLabel(label: String): String {
     val normalized = label.trim().lowercase(Locale.ROOT)
     return when (normalized) {
-        "person" -> stringResource(R.string.active_track_label_person)
-        "dog" -> stringResource(R.string.active_track_label_dog)
-        "cat" -> stringResource(R.string.active_track_label_cat)
-        "bird" -> stringResource(R.string.active_track_label_bird)
-        in ActiveTrackClassFilter.SUBJECT_LABELS -> stringResource(R.string.active_track_label_animal)
+        "person" -> stringResource(R.string.follow_mode_label_person)
+        "dog" -> stringResource(R.string.follow_mode_label_dog)
+        "cat" -> stringResource(R.string.follow_mode_label_cat)
+        "bird" -> stringResource(R.string.follow_mode_label_bird)
+        in FollowModeClassFilter.SUBJECT_LABELS -> stringResource(R.string.follow_mode_label_animal)
         else -> label.replaceFirstChar { ch ->
             if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString()
         }

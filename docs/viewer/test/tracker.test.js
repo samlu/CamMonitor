@@ -1,14 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  ActiveTrackClassFilter,
-  ActiveTrackNotice,
-  ActiveTrackPauseReason,
-  ActiveTrackPhase,
+  FollowModeClassFilter,
+  FollowModeNotice,
+  FollowModePauseReason,
+  FollowModePhase,
   computeUprightFrameSize,
-  createActiveTrackServo,
-  createActiveTrackStateMachine,
-  createActiveTrackTracker,
+  createFollowModeServo,
+  createFollowModeStateMachine,
+  createFollowModeTracker,
   displayToCameraError,
   framingPoint
 } from "../src/tracker.js";
@@ -49,7 +49,7 @@ test("computeUprightFrameSize scales proportionally and swaps axes on 90/270", (
 });
 
 test("tracker preserves trackId, enforces class filter, lingers 400ms, and picks smallest overlap", () => {
-  const tracker = createActiveTrackTracker();
+  const tracker = createFollowModeTracker();
   const first = tracker.update(
     [
       { label: "chair", score: 0.92, box: { left: 0.05, top: 0.3, right: 0.2, bottom: 0.7 } },
@@ -57,7 +57,7 @@ test("tracker preserves trackId, enforces class filter, lingers 400ms, and picks
       { label: "dog", score: 0.85, box: { left: 0.4, top: 0.5, right: 0.6, bottom: 0.7 } }
     ],
     1000,
-    ActiveTrackClassFilter.SUBJECTS_ONLY,
+    FollowModeClassFilter.SUBJECTS_ONLY,
     null
   );
   assert.equal(first.length, 2);
@@ -68,19 +68,19 @@ test("tracker preserves trackId, enforces class filter, lingers 400ms, and picks
   const second = tracker.update(
     [{ label: "dog", score: 0.35, box: { left: 0.41, top: 0.5, right: 0.61, bottom: 0.7 } }],
     1125,
-    ActiveTrackClassFilter.SUBJECTS_ONLY,
+    FollowModeClassFilter.SUBJECTS_ONLY,
     dogId
   );
   const lockedDog = second.find((t) => t.trackId === dogId);
   assert.ok(lockedDog, "Locked dog should survive at score 0.35");
 
   // Unselected person (lastSeen=1000) lingers at 1350ms; dog (lastSeen=1125) lingers until 1525ms
-  const linger = tracker.update([], 1350, ActiveTrackClassFilter.SUBJECTS_ONLY, null);
+  const linger = tracker.update([], 1350, FollowModeClassFilter.SUBJECTS_ONLY, null);
   assert.equal(linger.length, 2);
-  const personExpired = tracker.update([], 1450, ActiveTrackClassFilter.SUBJECTS_ONLY, null);
+  const personExpired = tracker.update([], 1450, FollowModeClassFilter.SUBJECTS_ONLY, null);
   assert.equal(personExpired.length, 1);
   assert.equal(personExpired[0].trackId, dogId);
-  const expired = tracker.update([], 1550, ActiveTrackClassFilter.SUBJECTS_ONLY, null);
+  const expired = tracker.update([], 1550, FollowModeClassFilter.SUBJECTS_ONLY, null);
   assert.equal(expired.length, 0);
 });
 
@@ -120,7 +120,7 @@ test("servo matches tuned OM7 physical speed bands, non-reversing braking, and c
     [0.45, 18.0, 25.0]
   ];
   for (const [err, minDps, maxDps] of cases) {
-    const servo = createActiveTrackServo({ errorSmoothingAlpha: 1.0 });
+    const servo = createFollowModeServo({ errorSmoothingAlpha: 1.0 });
     const cmd = servo.computeCommand(boxCenteredAt(0.5 + err, 0.5), "dog", 0, 1000);
     assert.equal(cmd?.type, "MOVE");
     assert.equal(cmd.speed, "MEDIUM");
@@ -129,14 +129,14 @@ test("servo matches tuned OM7 physical speed bands, non-reversing braking, and c
   }
 
   // Non-reversing braking
-  const brakeServo = createActiveTrackServo({ errorSmoothingAlpha: 1.0 });
+  const brakeServo = createFollowModeServo({ errorSmoothingAlpha: 1.0 });
   const c1 = brakeServo.computeCommand(boxCenteredAt(0.5, 0.1), "dog", 0, 1000);
   assert.ok(c1?.type === "MOVE" && c1.pitch > 0);
   const c2 = brakeServo.computeCommand(boxCenteredAt(0.5, 0.38), "dog", 0, 1125);
   if (c2?.type === "MOVE") assert.ok(c2.pitch >= 0);
 
   // Cooldown 220ms
-  const cdServo = createActiveTrackServo({ errorSmoothingAlpha: 1.0 });
+  const cdServo = createFollowModeServo({ errorSmoothingAlpha: 1.0 });
   assert.equal(cdServo.computeCommand(boxCenteredAt(0.5, 0.25), "dog", 0, 1000)?.type, "MOVE");
   assert.deepEqual(cdServo.computeCommand(boxCenteredAt(0.5, 0.48), "dog", 0, 1125), { type: "STOP" });
   assert.equal(cdServo.computeCommand(boxCenteredAt(0.5, 0.34), "dog", 0, 1250), null);
@@ -145,7 +145,7 @@ test("servo matches tuned OM7 physical speed bands, non-reversing braking, and c
 
 test("closed-loop delayed OM7 simulation converges on crouch/stand-up and all 4 rotations", () => {
   // Crouch -> stand-up clipped head convergence
-  const servo = createActiveTrackServo();
+  const servo = createFollowModeServo();
   const fovDeg = 40;
   const stepMs = 125;
   const queue = [0, 0, 0];
@@ -187,7 +187,7 @@ test("closed-loop delayed OM7 simulation converges on crouch/stand-up and all 4 
 
   // 2D convergence under 0/90/180/270 rotations
   for (const rotDeg of [0, 90, 180, 270]) {
-    const s2 = createActiveTrackServo();
+    const s2 = createFollowModeServo();
     const yq = [0, 0, 0];
     const pq = [0, 0, 0];
     let gPan = 0;
@@ -221,25 +221,25 @@ test("state machine handles lost-target 15s GoHome/Recenter, manual untrack, and
   const person = { label: "person", score: 0.9, box: boxCenteredAt(0.75, 0.5, 0.1, 0.2) };
 
   // With hasHome=true -> GO_HOME at 15s
-  const smHome = createActiveTrackStateMachine();
+  const smHome = createFollowModeStateMachine();
   smHome.startInitializing(connectedStatus({ hasHome: true }));
   smHome.onDetectorReady();
   smHome.onDetections([person], 0, 200);
   assert.equal(smHome.onOverlayTap(0.75, 0.5, 0.02, 0.02).consumed, true);
-  assert.equal(smHome.getState().phase, ActiveTrackPhase.TRACKING);
+  assert.equal(smHome.getState().phase, FollowModePhase.TRACKING);
 
   smHome.onDetections([], 0, 1000);
-  assert.equal(smHome.getState().phase, ActiveTrackPhase.LOST_GRACE);
+  assert.equal(smHome.getState().phase, FollowModePhase.LOST_GRACE);
   assert.deepEqual(smHome.onTick(1300), [{ type: "STOP" }]);
   assert.deepEqual(smHome.onTick(4000), []);
-  assert.equal(smHome.getState().phase, ActiveTrackPhase.SELECTING);
-  assert.equal(smHome.getState().notice, ActiveTrackNotice.TARGET_LOST);
+  assert.equal(smHome.getState().phase, FollowModePhase.SELECTING);
+  assert.equal(smHome.getState().notice, FollowModeNotice.TARGET_LOST);
   assert.deepEqual(smHome.onTick(16000), [{ type: "GO_HOME" }]);
-  assert.equal(smHome.getState().notice, ActiveTrackNotice.RETURNING_HOME);
+  assert.equal(smHome.getState().notice, FollowModeNotice.RETURNING_HOME);
   assert.deepEqual(smHome.onTick(20000), []);
 
   // With hasHome=false -> RECENTER at 15s
-  const smCenter = createActiveTrackStateMachine();
+  const smCenter = createFollowModeStateMachine();
   smCenter.startInitializing(connectedStatus({ hasHome: false }));
   smCenter.onDetectorReady();
   smCenter.onDetections([person], 0, 200);
@@ -248,7 +248,7 @@ test("state machine handles lost-target 15s GoHome/Recenter, manual untrack, and
   smCenter.onTick(1300);
   smCenter.onTick(4000);
   assert.deepEqual(smCenter.onTick(16000), [{ type: "RECENTER" }]);
-  assert.equal(smCenter.getState().notice, ActiveTrackNotice.RETURNING_CENTER);
+  assert.equal(smCenter.getState().notice, FollowModeNotice.RETURNING_CENTER);
 
   // Stale ghost target is not tappable after lost-target auto-untrack
   const staleTap = smCenter.onOverlayTap(0.75, 0.5, 0.02, 0.02);
@@ -257,14 +257,14 @@ test("state machine handles lost-target 15s GoHome/Recenter, manual untrack, and
   smCenter.onDetections([person], 0, 17000);
   smCenter.onOverlayTap(0.75, 0.5, 0.02, 0.02);
   assert.deepEqual(smCenter.onGimbalStatus(connectedStatus({ handleActive: true }), 17100), [{ type: "STOP" }]);
-  assert.equal(smCenter.getState().phase, ActiveTrackPhase.PAUSED);
-  assert.equal(smCenter.getState().pauseReason, ActiveTrackPauseReason.HANDLE_ACTIVE);
+  assert.equal(smCenter.getState().phase, FollowModePhase.PAUSED);
+  assert.equal(smCenter.getState().pauseReason, FollowModePauseReason.HANDLE_ACTIVE);
   smCenter.onGimbalStatus(connectedStatus({ handleActive: false }), 17200);
-  assert.equal(smCenter.getState().phase, ActiveTrackPhase.TRACKING);
+  assert.equal(smCenter.getState().phase, FollowModePhase.TRACKING);
   assert.deepEqual(smCenter.untrackManual(), [{ type: "STOP" }]);
   assert.deepEqual(smCenter.onTick(40000), []);
   smCenter.onGimbalStatus(connectedStatus({ available: false }), 41000);
-  assert.equal(smCenter.getState().phase, ActiveTrackPhase.OFF);
+  assert.equal(smCenter.getState().phase, FollowModePhase.OFF);
 });
 
 test("computeUprightFrameSize leaves small frames unscaled and normalizes arbitrary rotations", () => {
@@ -275,7 +275,7 @@ test("computeUprightFrameSize leaves small frames unscaled and normalizes arbitr
 });
 
 test("tracker applies EMA box smoothing, isolates different labels, and rejects malformed detections", () => {
-  const tracker = createActiveTrackTracker();
+  const tracker = createFollowModeTracker();
   const initial = tracker.update(
     [
       { label: "person", score: 0.9, box: { left: 0.2, top: 0.2, right: 0.4, bottom: 0.6 } },
@@ -285,7 +285,7 @@ test("tracker applies EMA box smoothing, isolates different labels, and rejects 
       { label: "dog", score: 0.9, box: { left: Number.POSITIVE_INFINITY, top: 0.1, right: 0.3, bottom: 0.3 } }
     ],
     1000,
-    ActiveTrackClassFilter.SUBJECTS_ONLY,
+    FollowModeClassFilter.SUBJECTS_ONLY,
     null
   );
   assert.equal(initial.length, 1);
@@ -298,7 +298,7 @@ test("tracker applies EMA box smoothing, isolates different labels, and rejects 
       { label: "cat", score: 0.9, box: { left: 0.2, top: 0.2, right: 0.4, bottom: 0.6 } }
     ],
     1125,
-    ActiveTrackClassFilter.SUBJECTS_ONLY,
+    FollowModeClassFilter.SUBJECTS_ONLY,
     null
   );
   assert.equal(moved.length, 2);
@@ -312,11 +312,11 @@ test("tracker applies EMA box smoothing, isolates different labels, and rejects 
 });
 
 test("tracker honors tap slop, ALL_OBJECTS filter, locked 3s grace, and reset()", () => {
-  const tracker = createActiveTrackTracker();
+  const tracker = createFollowModeTracker();
   const tracks = tracker.update(
     [{ label: "chair", score: 0.88, box: { left: 0.3, top: 0.3, right: 0.5, bottom: 0.5 } }],
     1000,
-    ActiveTrackClassFilter.ALL_OBJECTS,
+    FollowModeClassFilter.ALL_OBJECTS,
     null
   );
   assert.equal(tracks.length, 1);
@@ -328,23 +328,23 @@ test("tracker honors tap slop, ALL_OBJECTS filter, locked 3s grace, and reset()"
   assert.equal(tracker.hitTest(tracks, Number.NaN, 0.4, 0.04, 0.04), null);
 
   // Locked track survives 3000ms grace and expires at 3001ms
-  assert.equal(tracker.update([], 3900, ActiveTrackClassFilter.ALL_OBJECTS, chairId).length, 1);
-  assert.equal(tracker.update([], 4000, ActiveTrackClassFilter.ALL_OBJECTS, chairId).length, 1);
-  assert.equal(tracker.update([], 4001, ActiveTrackClassFilter.ALL_OBJECTS, chairId).length, 0);
+  assert.equal(tracker.update([], 3900, FollowModeClassFilter.ALL_OBJECTS, chairId).length, 1);
+  assert.equal(tracker.update([], 4000, FollowModeClassFilter.ALL_OBJECTS, chairId).length, 1);
+  assert.equal(tracker.update([], 4001, FollowModeClassFilter.ALL_OBJECTS, chairId).length, 0);
 
   // Reset restarts trackId numbering
   tracker.reset();
   const afterReset = tracker.update(
     [{ label: "person", score: 0.9, box: boxCenteredAt(0.5, 0.5, 0.1, 0.1) }],
     5000,
-    ActiveTrackClassFilter.SUBJECTS_ONLY,
+    FollowModeClassFilter.SUBJECTS_ONLY,
     null
   );
   assert.equal(afterReset[0].trackId, 1);
 });
 
 test("servo hysteresis deadband engages >0.10, settles <0.055, emits Stop once, and ignores jitter", () => {
-  const servo = createActiveTrackServo({ errorSmoothingAlpha: 1.0, kd: 0 });
+  const servo = createFollowModeServo({ errorSmoothingAlpha: 1.0, kd: 0 });
   // Inside engage deadband -> no move
   assert.equal(servo.computeCommand(boxCenteredAt(0.58, 0.5), "dog", 0, 1000), null);
   // Above 0.10 -> engage
@@ -356,7 +356,7 @@ test("servo hysteresis deadband engages >0.10, settles <0.055, emits Stop once, 
   assert.equal(servo.computeCommand(boxCenteredAt(0.54, 0.5), "dog", 0, 1500), null);
 
   // Settled servo ignores ±0.045 jitter
-  const jitterServo = createActiveTrackServo();
+  const jitterServo = createFollowModeServo();
   for (let i = 0; i < 20; i++) {
     const jitter = i % 2 === 0 ? 0.045 : -0.045;
     assert.equal(jitterServo.computeCommand(boxCenteredAt(0.5 + jitter, 0.5 - jitter), "dog", 0, i * 125), null);
@@ -364,7 +364,7 @@ test("servo hysteresis deadband engages >0.10, settles <0.055, emits Stop once, 
 });
 
 test("servo compensateQuadraticCurve inverts om7lib deadzone curve and clamps output", () => {
-  const servo = createActiveTrackServo();
+  const servo = createFollowModeServo();
   assert.equal(servo.compensateQuadraticCurve(0), 0);
   assert.equal(servo.compensateQuadraticCurve(Number.NaN), 0);
   assert.equal(servo.compensateQuadraticCurve(1.0), 0.78);
@@ -376,7 +376,7 @@ test("servo compensateQuadraticCurve inverts om7lib deadzone curve and clamps ou
 });
 
 test("top-clipped person drives upward MEDIUM pitch capped at 0.78", () => {
-  const servo = createActiveTrackServo({ errorSmoothingAlpha: 1.0 });
+  const servo = createFollowModeServo({ errorSmoothingAlpha: 1.0 });
   const cmd = servo.computeCommand({ left: 0.25, top: 0.0, right: 0.75, bottom: 0.95 }, "person", 0, 1000);
   assert.equal(cmd?.type, "MOVE");
   assert.equal(cmd.speed, "MEDIUM");
@@ -384,7 +384,7 @@ test("top-clipped person drives upward MEDIUM pitch capped at 0.78", () => {
 });
 
 test("closed-loop delayed OM7 simulation converges under 500ms WAN latency", () => {
-  const servo = createActiveTrackServo();
+  const servo = createFollowModeServo();
   const stepMs = 125;
   const delayQueue = [0, 0, 0, 0]; // 4 * 125ms = 500ms round-trip latency
   let gimbalDeg = 0;
@@ -416,48 +416,48 @@ test("closed-loop delayed OM7 simulation converges under 500ms WAN latency", () 
 });
 
 test("state machine handles detector init failure, unavailable start, and turnOff idempotence", () => {
-  const sm = createActiveTrackStateMachine();
+  const sm = createFollowModeStateMachine();
   assert.deepEqual(sm.turnOff(true), []);
   assert.deepEqual(sm.startInitializing(connectedStatus({ available: false })), []);
-  assert.equal(sm.getState().phase, ActiveTrackPhase.OFF);
+  assert.equal(sm.getState().phase, FollowModePhase.OFF);
 
   sm.startInitializing(connectedStatus());
-  assert.equal(sm.getState().phase, ActiveTrackPhase.INITIALIZING);
+  assert.equal(sm.getState().phase, FollowModePhase.INITIALIZING);
   assert.deepEqual(sm.onDetectorFailed(500), []);
-  assert.equal(sm.getState().phase, ActiveTrackPhase.OFF);
-  assert.equal(sm.getState().notice, ActiveTrackNotice.INIT_FAILED);
+  assert.equal(sm.getState().phase, FollowModePhase.OFF);
+  assert.equal(sm.getState().notice, FollowModeNotice.INIT_FAILED);
 
   // Notice auto-clears after 3000ms
   sm.onTick(3499);
-  assert.equal(sm.getState().notice, ActiveTrackNotice.INIT_FAILED);
+  assert.equal(sm.getState().notice, FollowModeNotice.INIT_FAILED);
   sm.onTick(3500);
-  assert.equal(sm.getState().notice, ActiveTrackNotice.NONE);
+  assert.equal(sm.getState().notice, FollowModeNotice.NONE);
 });
 
 test("state machine cancels auto-return on re-acquire in LOST_GRACE or new selection before 15s", () => {
   const person = { label: "person", score: 0.9, box: boxCenteredAt(0.7, 0.5, 0.1, 0.2) };
-  const sm = createActiveTrackStateMachine();
+  const sm = createFollowModeStateMachine();
   sm.startInitializing(connectedStatus({ hasHome: true }));
   sm.onDetectorReady();
   sm.onDetections([person], 0, 200);
   sm.onOverlayTap(0.7, 0.5, 0.02, 0.02);
-  assert.equal(sm.getState().phase, ActiveTrackPhase.TRACKING);
+  assert.equal(sm.getState().phase, FollowModePhase.TRACKING);
 
   // Brief loss -> re-acquire before 3s
   sm.onDetections([], 0, 1000);
-  assert.equal(sm.getState().phase, ActiveTrackPhase.LOST_GRACE);
+  assert.equal(sm.getState().phase, FollowModePhase.LOST_GRACE);
   sm.onDetections([person], 0, 2200);
-  assert.equal(sm.getState().phase, ActiveTrackPhase.TRACKING);
-  assert.equal(sm.getState().notice, ActiveTrackNotice.NONE);
+  assert.equal(sm.getState().phase, FollowModePhase.TRACKING);
+  assert.equal(sm.getState().notice, FollowModeNotice.NONE);
   assert.deepEqual(sm.onTick(18000), []);
 
   // Full loss (>3s) -> select new target at 8s cancels 15s auto-return
   sm.onDetections([], 0, 20000);
   sm.onTick(23000);
-  assert.equal(sm.getState().phase, ActiveTrackPhase.SELECTING);
+  assert.equal(sm.getState().phase, FollowModePhase.SELECTING);
   sm.onDetections([{ label: "dog", score: 0.9, box: boxCenteredAt(0.3, 0.5, 0.1, 0.1) }], 0, 28000);
   assert.equal(sm.onOverlayTap(0.3, 0.5, 0.02, 0.02).consumed, true);
-  assert.equal(sm.getState().phase, ActiveTrackPhase.TRACKING);
+  assert.equal(sm.getState().phase, FollowModePhase.TRACKING);
   assert.deepEqual(sm.onTick(40000), []);
 });
 
@@ -465,7 +465,7 @@ test("state machine suppresses auto-return under blockers and drops expired paus
   const person = { label: "person", score: 0.9, box: boxCenteredAt(0.75, 0.5, 0.1, 0.2) };
 
   // Blocker active at 15s deadline suppresses GoHome
-  const smBlocked = createActiveTrackStateMachine();
+  const smBlocked = createFollowModeStateMachine();
   smBlocked.startInitializing(connectedStatus({ hasHome: true }));
   smBlocked.onDetectorReady();
   smBlocked.onDetections([person], 0, 200);
@@ -474,21 +474,21 @@ test("state machine suppresses auto-return under blockers and drops expired paus
   smBlocked.onTick(1300);
   smBlocked.onTick(4000);
   smBlocked.onGimbalStatus(connectedStatus({ hasHome: true, busy: true }), 15000);
-  assert.equal(smBlocked.getState().phase, ActiveTrackPhase.SELECTING);
-  assert.equal(smBlocked.getState().pauseReason, ActiveTrackPauseReason.BUSY);
+  assert.equal(smBlocked.getState().phase, FollowModePhase.SELECTING);
+  assert.equal(smBlocked.getState().pauseReason, FollowModePauseReason.BUSY);
   assert.deepEqual(smBlocked.onTick(16000), []);
 
   // Expired target while PAUSED drops to SELECTING without arming auto-return
-  const smPaused = createActiveTrackStateMachine();
+  const smPaused = createFollowModeStateMachine();
   smPaused.startInitializing(connectedStatus({ hasHome: true }));
   smPaused.onDetectorReady();
   smPaused.onDetections([person], 0, 200);
   smPaused.onOverlayTap(0.75, 0.5, 0.02, 0.02);
   smPaused.onGimbalStatus(connectedStatus({ hasHome: true, asleep: true }), 300);
-  assert.equal(smPaused.getState().phase, ActiveTrackPhase.PAUSED);
+  assert.equal(smPaused.getState().phase, FollowModePhase.PAUSED);
   smPaused.onDetections([], 0, 500);
   smPaused.onDetections([], 0, 4000);
-  assert.equal(smPaused.getState().phase, ActiveTrackPhase.SELECTING);
+  assert.equal(smPaused.getState().phase, FollowModePhase.SELECTING);
   smPaused.onGimbalStatus(connectedStatus({ hasHome: true, asleep: false }), 5000);
   assert.deepEqual(smPaused.onTick(25000), []);
 });
@@ -496,7 +496,7 @@ test("state machine suppresses auto-return under blockers and drops expired paus
 test("state machine live classFilter toggle updates visibleObjects and preserves locked non-subject", () => {
   const chair = { label: "chair", score: 0.9, box: boxCenteredAt(0.25, 0.5, 0.1, 0.15) };
   const person = { label: "person", score: 0.9, box: boxCenteredAt(0.75, 0.5, 0.1, 0.2) };
-  const sm = createActiveTrackStateMachine();
+  const sm = createFollowModeStateMachine();
   sm.startInitializing(connectedStatus());
   sm.onDetectorReady();
   sm.onDetections([chair, person], 0, 200);
@@ -504,23 +504,23 @@ test("state machine live classFilter toggle updates visibleObjects and preserves
   assert.equal(sm.getState().visibleObjects[0].label, "person");
 
   // Flip to ALL_OBJECTS -> next detection cycle reveals chair immediately
-  sm.setClassFilter(ActiveTrackClassFilter.ALL_OBJECTS);
+  sm.setClassFilter(FollowModeClassFilter.ALL_OBJECTS);
   sm.onDetections([chair, person], 0, 325);
   assert.equal(sm.getState().visibleObjects.length, 2);
 
   // Flipping back to SUBJECTS_ONLY immediately hides unselected chair without waiting for next frame
-  sm.setClassFilter(ActiveTrackClassFilter.SUBJECTS_ONLY);
+  sm.setClassFilter(FollowModeClassFilter.SUBJECTS_ONLY);
   assert.equal(sm.getState().visibleObjects.length, 1);
   assert.equal(sm.getState().visibleObjects[0].label, "person");
 
   // Lock chair under ALL_OBJECTS, then flip back to SUBJECTS_ONLY -> locked chair stays tracked
-  sm.setClassFilter(ActiveTrackClassFilter.ALL_OBJECTS);
+  sm.setClassFilter(FollowModeClassFilter.ALL_OBJECTS);
   assert.equal(sm.getState().visibleObjects.length, 2);
   assert.equal(sm.onOverlayTap(0.25, 0.5, 0.02, 0.02).consumed, true);
   assert.equal(sm.getState().activeLabel, "chair");
-  sm.setClassFilter(ActiveTrackClassFilter.SUBJECTS_ONLY);
+  sm.setClassFilter(FollowModeClassFilter.SUBJECTS_ONLY);
   const moveCmds = sm.onDetections([chair], 0, 450);
-  assert.equal(sm.getState().phase, ActiveTrackPhase.TRACKING);
+  assert.equal(sm.getState().phase, FollowModePhase.TRACKING);
   assert.equal(sm.getState().activeLabel, "chair");
   assert.ok(moveCmds.some((c) => c.type === "MOVE"));
 });

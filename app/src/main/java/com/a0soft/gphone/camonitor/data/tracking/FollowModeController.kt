@@ -24,12 +24,12 @@ import org.webrtc.VideoFrame
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Android lifecycle and threading controller for Viewer-side ActiveTrack.
+ * Android lifecycle and threading controller for Viewer-side FollowMode.
  * Owns lazy detector initialization, drop-oldest WebRTC frame sampling (~8 Hz),
  * periodic lost-target/auto-return ticking, and command dispatch.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-class ActiveTrackController(
+class FollowModeController(
     context: Context?,
     private val onSendCommand: (ControlCommand) -> Unit,
     private val detectorFactory: (Context?) -> ObjectDetectorBackend = { ctx ->
@@ -42,10 +42,10 @@ class ActiveTrackController(
     private val appContext = context?.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + workerDispatcher)
     private val stateLock = Any()
-    private val stateMachine = ActiveTrackStateMachine()
+    private val stateMachine = FollowModeStateMachine()
 
-    private val _uiState = MutableStateFlow(ActiveTrackUiState())
-    val uiState: StateFlow<ActiveTrackUiState> = _uiState.asStateFlow()
+    private val _uiState = MutableStateFlow(FollowModeUiState())
+    val uiState: StateFlow<FollowModeUiState> = _uiState.asStateFlow()
 
     @Volatile
     private var isSamplingActive = false
@@ -67,15 +67,15 @@ class ActiveTrackController(
 
     fun turnOn(gimbalStatus: ControlCommand.GimbalStatus) {
         val epoch: Long
-        val commands: List<ActiveTrackCommand>
+        val commands: List<FollowModeCommand>
         val shouldStart: Boolean
         synchronized(stateLock) {
-            if (isDisposed || stateMachine.uiState.phase != ActiveTrackPhase.OFF) return
+            if (isDisposed || stateMachine.uiState.phase != FollowModePhase.OFF) return
             sessionEpoch++
             epoch = sessionEpoch
             commands = stateMachine.startInitializing(gimbalStatus, clockMs())
             publishStateLocked()
-            shouldStart = stateMachine.uiState.phase == ActiveTrackPhase.INITIALIZING
+            shouldStart = stateMachine.uiState.phase == FollowModePhase.INITIALIZING
             if (shouldStart) {
                 startTickLoopLocked(epoch)
                 initJob?.cancel()
@@ -96,7 +96,7 @@ class ActiveTrackController(
 
                     var becameReady = false
                     val postInitCommands = synchronized(stateLock) {
-                        if (isDisposed || epoch != sessionEpoch || stateMachine.uiState.phase != ActiveTrackPhase.INITIALIZING) {
+                        if (isDisposed || epoch != sessionEpoch || stateMachine.uiState.phase != FollowModePhase.INITIALIZING) {
                             emptyList()
                         } else if (loaded != null) {
                             isSamplingActive = true
@@ -111,7 +111,7 @@ class ActiveTrackController(
                         }
                     }
                     if (becameReady) {
-                        AppLogger.i(TAG, "ActiveTrack ready (SELECTING)")
+                        AppLogger.i(TAG, "FollowMode ready (SELECTING)")
                     }
                     dispatchCommands(postInitCommands)
                 }
@@ -119,15 +119,15 @@ class ActiveTrackController(
         }
         dispatchCommands(commands)
         if (shouldStart) {
-            AppLogger.i(TAG, "ActiveTrack starting (epoch=$epoch)")
+            AppLogger.i(TAG, "FollowMode starting (epoch=$epoch)")
         }
     }
 
     fun turnOff(sendStop: Boolean = true) {
-        val commands: List<ActiveTrackCommand>
+        val commands: List<FollowModeCommand>
         val wasActive: Boolean
         synchronized(stateLock) {
-            wasActive = stateMachine.uiState.phase != ActiveTrackPhase.OFF
+            wasActive = stateMachine.uiState.phase != FollowModePhase.OFF
             sessionEpoch++
             isSamplingActive = false
             initJob?.cancel()
@@ -138,16 +138,16 @@ class ActiveTrackController(
         }
         dispatchCommands(commands)
         if (wasActive) {
-            AppLogger.i(TAG, "ActiveTrack turned OFF (sendStop=$sendStop)")
+            AppLogger.i(TAG, "FollowMode turned OFF (sendStop=$sendStop)")
         }
     }
 
     fun onGimbalStatus(status: ControlCommand.GimbalStatus) {
         val commands = synchronized(stateLock) {
             if (isDisposed) return
-            val wasActive = stateMachine.uiState.phase != ActiveTrackPhase.OFF
+            val wasActive = stateMachine.uiState.phase != FollowModePhase.OFF
             val cmds = stateMachine.onGimbalStatus(status, clockMs())
-            if (wasActive && stateMachine.uiState.phase == ActiveTrackPhase.OFF) {
+            if (wasActive && stateMachine.uiState.phase == FollowModePhase.OFF) {
                 isSamplingActive = false
                 sessionEpoch++
                 initJob?.cancel()
@@ -160,7 +160,7 @@ class ActiveTrackController(
         dispatchCommands(commands)
     }
 
-    fun setClassFilter(filter: ActiveTrackClassFilter) {
+    fun setClassFilter(filter: FollowModeClassFilter) {
         synchronized(stateLock) {
             if (isDisposed) return
             stateMachine.setClassFilter(filter)
@@ -230,11 +230,11 @@ class ActiveTrackController(
                 if (isDisposed || !isSamplingActive || epoch != sessionEpoch) {
                     return@launch
                 }
-                val (dstW, dstH) = ActiveTrackYuvConverter.computeScaledDimensions(
+                val (dstW, dstH) = FollowModeYuvConverter.computeScaledDimensions(
                     srcW = i420.width,
                     srcH = i420.height,
                     rotationDeg = rot,
-                    maxDim = ActiveTrackYuvConverter.DEFAULT_MAX_DIMENSION
+                    maxDim = FollowModeYuvConverter.DEFAULT_MAX_DIMENSION
                 )
                 val needed = dstW * dstH
                 var argb = argbBuffer
@@ -249,7 +249,7 @@ class ActiveTrackController(
                     reusableBitmap = bitmap
                 }
 
-                ActiveTrackYuvConverter.convertI420ToArgb(
+                FollowModeYuvConverter.convertI420ToArgb(
                     yPlane = i420.dataY,
                     strideY = i420.strideY,
                     uPlane = i420.dataU,
@@ -282,7 +282,7 @@ class ActiveTrackController(
                 }
                 dispatchCommands(commands)
             } catch (t: Throwable) {
-                AppLogger.w(TAG, "ActiveTrack frame processing error: ${t.message}")
+                AppLogger.w(TAG, "FollowMode frame processing error: ${t.message}")
             } finally {
                 releaseOnce()
             }
@@ -341,24 +341,24 @@ class ActiveTrackController(
         val next = stateMachine.uiState
         if (prev != next) {
             if (prev.phase != next.phase ||
-                prev.activeTrackId != next.activeTrackId ||
+                prev.followModeId != next.followModeId ||
                 prev.notice != next.notice ||
                 prev.pauseReason != next.pauseReason
             ) {
                 AppLogger.i(
                     TAG,
-                    "State: ${prev.phase} -> ${next.phase} (track=${next.activeTrackId}:${next.activeLabel ?: "-"}, pause=${next.pauseReason}, notice=${next.notice})"
+                    "State: ${prev.phase} -> ${next.phase} (track=${next.followModeId}:${next.activeLabel ?: "-"}, pause=${next.pauseReason}, notice=${next.notice})"
                 )
             }
             _uiState.value = next
         }
     }
 
-    private fun dispatchCommands(commands: List<ActiveTrackCommand>) {
+    private fun dispatchCommands(commands: List<FollowModeCommand>) {
         if (commands.isEmpty()) return
         for (cmd in commands) {
             when (cmd) {
-                is ActiveTrackCommand.Move -> {
+                is FollowModeCommand.Move -> {
                     if (AppLogger.minLevel == LogLevel.DEBUG) {
                         AppLogger.d(
                             TAG,
@@ -367,17 +367,17 @@ class ActiveTrackController(
                     }
                     onSendCommand(ControlCommand.GimbalMove(cmd.yaw, cmd.pitch, cmd.speed.name))
                 }
-                ActiveTrackCommand.Stop -> {
+                FollowModeCommand.Stop -> {
                     if (AppLogger.minLevel == LogLevel.DEBUG) {
                         AppLogger.d(TAG, "Servo STOP")
                     }
                     onSendCommand(ControlCommand.GimbalStop)
                 }
-                ActiveTrackCommand.GoHome -> {
+                FollowModeCommand.GoHome -> {
                     AppLogger.i(TAG, "Lost-target 15s auto-return: GIMBAL_GO_HOME")
                     onSendCommand(ControlCommand.GimbalGoHome)
                 }
-                ActiveTrackCommand.Recenter -> {
+                FollowModeCommand.Recenter -> {
                     AppLogger.i(TAG, "Lost-target 15s auto-return: GIMBAL_RECENTER")
                     onSendCommand(ControlCommand.GimbalRecenter)
                 }
@@ -386,7 +386,7 @@ class ActiveTrackController(
     }
 
     companion object {
-        private const val TAG = "ActiveTrack"
+        private const val TAG = "FollowMode"
         const val DEFAULT_MIN_SAMPLE_INTERVAL_MS = 125L
         private const val TICK_INTERVAL_MS = 250L
     }
