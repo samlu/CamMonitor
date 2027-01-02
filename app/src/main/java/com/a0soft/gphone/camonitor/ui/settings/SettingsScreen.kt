@@ -350,7 +350,7 @@ private fun SettingsScreenPreview() {
     CamMonitorTheme {
         SettingsScreen(
             currentLanguageTag = LocaleHelper.LANGUAGE_FOLLOW_SYSTEM,
-            versionName = "2.0.3",
+            versionName = "2.1.0",
             onChangeLanguage = {},
             onOpenSystemLanguageSettings = {},
             onOpenLogs = {},
