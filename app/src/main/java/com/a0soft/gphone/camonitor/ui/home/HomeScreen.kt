@@ -32,6 +32,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.a0soft.gphone.camonitor.R
+import com.a0soft.gphone.camonitor.ui.common.TooltipIconButton
 import com.a0soft.gphone.camonitor.data.model.PairedDevice
 import com.a0soft.gphone.camonitor.data.security.SecurityRepository
 import com.a0soft.gphone.camonitor.data.update.ReleaseChecker
@@ -131,11 +132,17 @@ fun HomeScreen(
                     )
                 },
                 actions = {
-                    IconButton(onClick = onOpenPairedDevices) {
-                        Icon(Icons.Default.Devices, contentDescription = stringResource(R.string.paired_devices))
+                    val pairedDevicesLabel = stringResource(R.string.paired_devices)
+                    TooltipIconButton(label = pairedDevicesLabel) {
+                        IconButton(onClick = onOpenPairedDevices) {
+                            Icon(Icons.Default.Devices, contentDescription = pairedDevicesLabel)
+                        }
                     }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.settings_title))
+                    val settingsLabel = stringResource(R.string.settings_title)
+                    TooltipIconButton(label = settingsLabel) {
+                        IconButton(onClick = onOpenSettings) {
+                            Icon(Icons.Default.Settings, contentDescription = settingsLabel)
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(

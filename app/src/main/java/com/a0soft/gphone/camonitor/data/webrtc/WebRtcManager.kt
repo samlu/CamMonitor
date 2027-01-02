@@ -170,17 +170,20 @@ class WebRtcManager(private val context: Context) {
     private var remoteRenderer: SurfaceViewRenderer? = null
     @Volatile
     private var remoteVideoRotationDegrees: Int = 0
+    @Volatile
+    var remoteFrameSampler: ((VideoFrame, Int) -> Unit)? = null
 
     private val remoteVideoSink = VideoSink { frame ->
         val renderer = remoteRenderer ?: return@VideoSink
         val userRot = remoteVideoRotationDegrees
+        val effectiveRotation = ((frame.rotation + userRot) % 360 + 360) % 360
         if (userRot == 0) {
             renderer.onFrame(frame)
         } else {
-            val adjustedRotation = ((frame.rotation + userRot) % 360 + 360) % 360
-            val rotatedFrame = VideoFrame(frame.buffer, adjustedRotation, frame.timestampNs)
+            val rotatedFrame = VideoFrame(frame.buffer, effectiveRotation, frame.timestampNs)
             renderer.onFrame(rotatedFrame)
         }
+        remoteFrameSampler?.invoke(frame, effectiveRotation)
     }
 
     // Viewer PTT audio capture state (PB)
@@ -985,6 +988,7 @@ class WebRtcManager(private val context: Context) {
             remoteVideoTrack?.removeSink(remoteVideoSink)
             remoteVideoTrack = null
             remoteVideoPeerId = null
+            remoteFrameSampler = null
             _remoteStreamFps.value = AppConfig.VIDEO_TARGET_FPS
         }
         remoteAudioTracks.remove(peerId)
@@ -1028,6 +1032,7 @@ class WebRtcManager(private val context: Context) {
         remoteVideoTrack?.removeSink(remoteVideoSink)
         remoteVideoTrack = null
         remoteVideoPeerId = null
+        remoteFrameSampler = null
         remoteRenderer = null
         remoteVideoRotationDegrees = 0
         remoteAudioTrack = null

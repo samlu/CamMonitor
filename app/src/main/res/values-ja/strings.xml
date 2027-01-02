@@ -288,4 +288,30 @@
     <string name="update_check_manual">アップデートを確認</string>
     <string name="update_status_latest">CamMonitor は最新です (%1$s)</string>
     <string name="update_status_failed">アップデートの確認に失敗しました</string>
+
+    <!-- ActiveTrack (Android Viewer) -->
+    <string name="active_track_cd_toggle">アクティブトラック切替</string>
+    <string name="active_track_cd_close">アクティブトラックを終了</string>
+    <string name="active_track_starting">アクティブトラックを起動中…</string>
+    <string name="active_track_init_failed">アクティブトラックの起動に失敗しました</string>
+    <string name="active_track_looking_for_subjects">対象を検索中…</string>
+    <string name="active_track_tap_to_track">対象をタップして追跡</string>
+    <string name="active_track_tracking_fmt">追跡中: %1$s</string>
+    <string name="active_track_box_tap_to_untrack">タップで解除</string>
+    <string name="active_track_searching">対象ロスト — 再検索中…</string>
+    <string name="active_track_target_lost">対象ロスト — 再選択してください</string>
+    <string name="active_track_returning_home">ホームへ移動中…</string>
+    <string name="active_track_returning_center">中央へ移動中…</string>
+    <string name="active_track_untrack">解除</string>
+    <string name="active_track_filter_subjects">人物・動物</string>
+    <string name="active_track_filter_all">すべて</string>
+    <string name="active_track_paused_handle">一時停止 — OM7 ハンドル操作中</string>
+    <string name="active_track_paused_busy">一時停止 — 他のビューアーが使用中</string>
+    <string name="active_track_paused_asleep">一時停止 — OM7 待機中</string>
+    <string name="active_track_paused_offline">一時停止 — OM7 オフライン</string>
+    <string name="active_track_label_person">人物</string>
+    <string name="active_track_label_dog">犬</string>
+    <string name="active_track_label_cat">猫</string>
+    <string name="active_track_label_bird">鳥</string>
+    <string name="active_track_label_animal">動物</string>
 </resources>

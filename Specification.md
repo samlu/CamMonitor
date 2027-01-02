@@ -83,6 +83,14 @@ CamMonitor/
 │       │   │   │   │   └── SecurityRepository.kt # KeyStore management, role-isolated cache, v2 migration
 │       │   │   │   ├── signaling/
 │       │   │   │   │   └── SignalingClient.kt # HiveMQ/EMQX TLS+SNI failover, opaque daily topics, workers
+│       │   │   │   ├── tracking/
+│       │   │   │   │   ├── ActiveTrackModels.kt         # NormalizedRect, TrackedObject, state/filter/command models
+│       │   │   │   │   ├── ActiveTrackTracker.kt        # Pure-Kotlin IoU + velocity matcher & smallest-area hit test
+│       │   │   │   │   ├── ActiveTrackServoController.kt # Damped PD servo, -userRot inverse rotation, om7lib curve comp
+│       │   │   │   │   ├── ActiveTrackStateMachine.kt   # OFF/INIT/SELECT/TRACK/LOST/PAUSED + 15s GoHome/Recenter
+│       │   │   │   │   ├── ActiveTrackYuvConverter.kt   # Pure-Kotlin BT.601 I420 -> rotated downscaled ARGB
+│       │   │   │   │   ├── MediaPipeObjectDetector.kt   # MediaPipe tasks-vision ObjectDetector wrapper
+│       │   │   │   │   └── ActiveTrackController.kt     # Lazy init, drop-oldest ~8 Hz sampler, tick loop, logging
 │       │   │   │   └── webrtc/
 │       │   │   │       └── WebRtcManager.kt # WebRTC PeerConnection, SDP offer/answer, DataChannel
 │       │   │   ├── service/
@@ -99,6 +107,7 @@ CamMonitor/
 │       │   │       │   └── UpdateBannerCard.kt  # Non-blocking M3 update notification card
 │       │   │       ├── camera/CameraModeScreen.kt   # Camera mode preview, OLED blackout saver
 │       │   │       ├── viewer/ViewerModeScreen.kt   # WebRTC video surface, overlay controls
+│       │   │       ├── tracking/ActiveTrackOverlay.kt # Pixel-aligned box overlay, status pill & COCO label i18n
 │       │   │       ├── pairing/
 │       │   │       │   ├── CameraPairingScreen.kt   # Displays QR code (PA sender)
 │       │   │       │   └── ViewerPairingScreen.kt   # ZXing QR code scanner (PB receiver)
@@ -1016,8 +1025,8 @@ To guarantee that every pre-release and final release provides a strictly monoto
 ## 10. Browser-Based Web Viewer (Static PWA in `docs/viewer/`, Protocol v2)
 
 * **Hosting, Hardened CSP, SRI & Referrer Policy:** Served statically from `main / docs` on GitHub Pages at `https://samlu.github.io/CamMonitor/viewer/` (with `docs/.nojekyll`, `<meta name="referrer" content="no-referrer">` on both `docs/index.html` and `docs/viewer/index.html`).
-  * **Strict CSP (Zero `'unsafe-inline'`):** `default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; script-src 'self'; worker-src 'self' blob:; style-src 'self'; img-src 'self' data: blob:; connect-src wss://broker.hivemq.com:8884 wss://broker.emqx.io:8884; media-src 'self' mediastream: blob:;`.
-  * **Zero-Build ES Modules & SRI-Pinned Vendor Scripts:** Uses vendored `mqtt@5.16.1` (`./vendor/mqtt.min.js?v=5.16.1`) and `jsqr@1.4.0` (`./vendor/jsQR.js?v=1.4.0`) protected with SHA-384 Subresource Integrity (`integrity="sha384-..." crossorigin="anonymous"`) and matched in Service Worker `CACHE_NAME = "cammonitor-viewer-v13"`.
+  * **Strict CSP (Zero `'unsafe-inline'` / Zero `'unsafe-eval'`):** `default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self'; img-src 'self' data: blob:; connect-src wss://broker.hivemq.com:8884 wss://broker.emqx.io:8884; media-src 'self' mediastream: blob:;` (`'wasm-unsafe-eval'` enables WebAssembly compilation for lazy-loaded ActiveTrack without allowing JS `eval`).
+  * **Zero-Build ES Modules & SRI-Pinned Vendor Scripts:** Uses vendored `mqtt@5.16.1` (`./vendor/mqtt.min.js?v=5.16.1`) and `jsqr@1.4.0` (`./vendor/jsQR.js?v=1.4.0`) protected with SHA-384 Subresource Integrity (`integrity="sha384-..." crossorigin="anonymous"`) and precached in Service Worker `CACHE_NAME = "cammonitor-viewer-v20"`. Lazy ActiveTrack assets under `./vendor/mediapipe/` (`@mediapipe/tasks-vision@0.10.35` + `efficientdet_lite0_int8.tflite`) are excluded from `APP_SHELL_URLS` and stored in a dedicated `MEDIAPIPE_CACHE_NAME = "cammonitor-mediapipe-0.10.35"` cache so routine app-shell bumps never force a re-download.
   * **Header & Settings View (`#settings-view`):** The Home header exposes a single Settings gear icon button (`#open-settings-btn`) that opens the grouped M3-style Settings view containing **App Language** (`#language-modal`), **System Logs** (`#logs-modal`), and **About** (`#about-modal` with Apache 2.0 notice, GitHub link, and contributor links).
 * **WebCrypto Protocol v2 Parity & Fail-Closed Storage (`crypto.js`, `storage.js`, `signaling.js`):**
   * Generates non-extractable EC P-256 `ECDSA` + `ECDH` `CryptoKey` handles stored in `IndexedDB` (`cammonitor_web_db`, `DB_VERSION = 2`). Upgrading from v1 wipes legacy `identity` and `paired_cameras` while keeping `settings`. If structured-cloning `CryptoKey` fails (`DataCloneError`), storage fails closed to ephemeral in-memory storage (`isEphemeral() === true`, surfacing `#ephemeral-storage-banner`) and **never** writes raw PKCS#8 keys to IndexedDB.
@@ -1026,10 +1035,38 @@ To guarantee that every pre-release and final release provides a strictly monoto
   * `resolveBrokerUrl()` always returns a canonical allowlisted `wss://` URL (never echoing user-supplied ports/paths/userinfo) and supports automatic dual-broker failover (`resolveBrokerOrder` / `getAlternateBrokerUrl`).
 * **Signaling, WebRTC & DOM Hardening (`webrtc.js`, `app.js`, `sw.js`):**
   * Enforces per-attempt `sid`, caps remote/local ICE candidates at `200`, caps DataChannel payloads at `4 KB` with numeric/enum bounds validation, renders diagnostic logs exclusively via safe DOM `textContent`, and redacts full RFC-4122 UUIDs in `logger.exportText()` (matching Android `AppLogger.redactLogTextForExport()`).
-  * Service Worker (`docs/viewer/sw.js`, `cammonitor-viewer-v19`) uses **network-first** with `{ cache: "no-cache" }` ETag revalidation for HTML/CSS/`src/*.js` (bypassing GitHub Pages' 10-min HTTP `max-age`), `updateViaCache: "none"` registration, and `controllerchange` auto-reload when idle (deferred until `exitViewer()` if a live stream is active); **cache-first** for version-pinned `vendor/*` and `icons/*`.
+  * Service Worker (`docs/viewer/sw.js`, `cammonitor-viewer-v20`) uses **network-first** with `{ cache: "no-cache" }` ETag revalidation for HTML/CSS/`src/*.js` (bypassing GitHub Pages' 10-min HTTP `max-age`), `updateViaCache: "none"` registration, and `controllerchange` auto-reload when idle (deferred until `exitViewer()` if a live stream is active); **cache-first** for version-pinned `vendor/*` and `icons/*`, plus a separate lazy `cammonitor-mediapipe-0.10.35` cache for `./vendor/mediapipe/`.
 * **Automated Verification Suites:**
-  * `node --test docs/viewer/test/*.test.js` (`config.test.js`, `crypto.test.js`, `pairing.test.js`, `signaling.test.js`, `storage.test.js`, `ui-i18n.test.js`, `webrtc.test.js` — 53 tests).
-  * `.\gradlew.bat testDebugUnitTest` (228 JVM tests across 37 suites, including bidirectional Protocol v2 `WebViewerCryptoInteropTest` ↔ `interop-bridge.mjs`, `VideoOutputTargetTest`, `SettingsLogicTest`, `Om7GimbalManagerTest`, `ControlCommandGimbalTest`, and 4-locale `LocaleResourcesTest`).
+  * `node --test docs/viewer/test/*.test.js` (`config.test.js`, `crypto.test.js`, `pairing.test.js`, `signaling.test.js`, `storage.test.js`, `tracker.test.js`, `ui-i18n.test.js`, `webrtc.test.js` — 60 tests).
+  * `.\gradlew.bat testDebugUnitTest` (257 JVM tests across 41 suites, including crypto/interop, signaling, gimbal, `ActiveTrackTrackerTest`, `ActiveTrackServoControllerTest`, `ActiveTrackStateMachineTest`, `ActiveTrackYuvConverterTest`, and 4-locale `LocaleResourcesTest`).
+
+---
+
+## 11. ActiveTrack — Viewer-Side On-Device Subject Tracking (Phase 1: Android & Phase 2: Web Viewer)
+
+* **Scope & Zero Camera-Side Load:** Runs strictly on the Android Viewer (`PB`) when the paired camera reports `gimbalStatus.available == true`. Reuses existing Protocol v2 DataChannel commands (`GIMBAL_MOVE`, `GIMBAL_STOP`, `GIMBAL_GO_HOME`, `GIMBAL_RECENTER`) with zero Camera (`PA`) APK or wire-protocol changes.
+* **ML Stack & Provenance:**
+  * Library: `com.google.mediapipe:tasks-vision:0.10.35` (Apache 2.0, zero Google Play Services, 16 KB page-size aligned).
+  * **Why `0.10.35` instead of `1.5.0`:** Although `tasks-core:1.5.0` shrinks itself slightly (`18.0 MB` vs `20.4 MB` AAR), it adds two new runtime dependencies (`litert:2.4.2` `7.74 MB` + `litert-gpu:2.4.2` `4.73 MB` AARs = `+12.47 MB` raw AAR overhead) and `datatransport` telemetry runtime (`transport-backend-cct:3.1.0` + `transport-runtime:3.1.0`, vs `transport-api:3.0.0` only in `0.10.35`), while still depending on `flogger:0.6` and `protobuf-javalite:4.26.1`. Because ActiveTrack uses its own tuned tracker/servo and only needs `ObjectDetector`, staying on `0.10.35` is leaner and avoids re-verifying R8/telemetry.
+  * Native ABIs: `ndk.abiFilters = ["arm64-v8a", "armeabi-v7a"]` trims emulator-only `x86`/`x86_64` MediaPipe & WebRTC `.so` binaries.
+  * R8 Keep Rules: `tasks-vision:0.10.35` omits consumer `proguard.txt`, so `app/proguard-rules.pro` preserves `com.google.mediapipe.{framework,gpu,tasks.core}.**`, `com.google.common.flogger.**`, and `GeneratedMessageLite` fields/builders to prevent protobuf field-lookup and Flogger stack-caller crashes in release builds.
+  * Bundled Model Asset: `app/src/main/assets/models/efficientdet_lite0_int8.tflite` (`noCompress += "tflite"`), `4,602,795` bytes, magic `TFL3`, SHA-256 `0720BF247BD76E6594EA28FA9C6F7C5242BE774818997DBBEFFC4DA460C723BB`.
+  * Source: `https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/latest/efficientdet_lite0.tflite`.
+* **Runtime Pipeline:**
+  * `WebRtcManager.remoteFrameSampler` is `null` when ActiveTrack is OFF (zero overhead) and invoked with `(frame, effectiveRotation)` when ON.
+  * Drop-oldest sampling at `~8 Hz` (`125 ms` minimum interval); `frame.buffer.toI420()` executes synchronously on the EGL thread so decoder textures are never held, followed by BT.601 YUV→ARGB rotation/downscaling (`<= 320 px`) and MediaPipe inference on `Dispatchers.Default.limitedParallelism(1)`.
+  * Pure-Kotlin `ActiveTrackTracker` maintains persistent `trackId`s with IoU (`0.65`) + centroid distance (`0.35`), velocity prediction, EMA smoothing (`0.50`), score hysteresis (`0.42` new / `0.30` locked), `400 ms` unselected persistence, and smallest-area overlapping hit-testing (`+12 dp` slop).
+  * Default class filter `SUBJECTS_ONLY` (`person`, `dog`, `cat`, `bird`, `horse`, `sheep`, `cow`, `elephant`, `bear`, `zebra`, `giraffe`) with live toggle chip to `ALL_OBJECTS`.
+  * Pure-Kotlin `ActiveTrackServoController` frames `person` at the **nose tip** (`26%` from box top, smoothly blended to `<= 15%` for `box.top < 0.10` so standing up with a clipped head tilts back up; other classes `50%`), inverse-rotates display error by `-userRotationDeg` (`0° -> (ex, ey)`, `90° CW -> (-ey, ex)`, `180° -> (-ex, -ey)`, `270° CW -> (ey, -ex)`), applies per-axis hysteresis deadband (`engage 0.10` / `settle 0.055`), non-reversing damped PD (`Kp=1.25, Kd=0.20`, error EMA `0.55`, clamped to `MEDIUM 40°/s` linear cap `0.58` / `~23°/s`), exact `om7lib` deadzone-quadratic pre-compensation (`0.08 + 0.92*sqrt(|u|)`, cap `0.78`), `220 ms` post-stop braking cooldown (`override > 0.20`), and emits a single `GIMBAL_STOP` on settle.
+* **Mutual Exclusion & Lost-Target Auto-Return:**
+  * **Viewer HUD & Overlay Layout:** Bottom controls keep the original **1-row** layout (`Rotate`, `Fit/Fill`, `Hold to Talk`, `Audio`) when `!gimbalStatus.available`, and switch to **2 rows** (Row 1: `Rotate`, `Fit/Fill`, `Gimbal`, `ActiveTrack`, `Audio`; Row 2: centered `Hold to Talk`) when `gimbalStatus.available`. Shared `TooltipIconButton` (`ui/common/TooltipIconButton.kt`) wraps `TooltipBox` + `PlainTooltip` on all 5 Viewer bottom icon buttons (`Above`), Viewer top `Back` / `Torch` (`Below`), and Home top toolbar `Paired Devices` / `Settings` (`Below`) so long-pressing reveals localized labels (Push-to-Talk keeps its visible text label and press-to-talk gesture). `ActiveTrackStatusPill` dynamically offsets `8 dp` below the measured top HUD card (controls visible) or compact `TopEnd` battery badge (controls hidden). `TRACKING` mode renders a green head/center aiming reticle dot at `framingPoint(box, label)`.
+  * Manual OM7 joystick panel and ActiveTrack are strictly mutually exclusive: enabling ActiveTrack disables the Gimbal button and keeps the panel closed; opening the Gimbal panel disables the ActiveTrack button.
+  * Brief target loss enters `LOST_GRACE` (`300 ms` → `GIMBAL_STOP`, `3.0 s` → auto-untrack to `SELECTING`). If no new subject is tapped within `15.0 s` from target loss and OM7 is `CONNECTED && !asleep && !handleActive && !busy`, emits one-shot `GIMBAL_GO_HOME` (`hasHome == true`) or `GIMBAL_RECENTER` (`hasHome == false`). Manual untrack never arms auto-return.
+* **Phase 2 (Web Viewer, `docs/viewer/src/tracker.js`, `app.js`, `index.html`, `styles.css`, `sw.js`, `i18n.js`):**
+  * Pure-JS `tracker.js` mirrors Phase 1 1:1 (IoU + velocity tracker, `26%` nose-tip framing with smooth top-clip blend, `-userRotationDeg` inverse rotation, damped non-reversing PD + exact `om7lib` curve pre-compensation, `300 ms` stop / `3 s` auto-untrack / `15 s` `GO_HOME`/`RECENTER` state machine, plus stale-track expiration filtering in `transitionToLostSelecting`).
+  * Vendored `@mediapipe/tasks-vision@0.10.35` (`vision_bundle.mjs`, SIMD/non-SIMD WASM) + `efficientdet_lite0_int8.tflite` under `docs/viewer/vendor/mediapipe/` (SHA-256 recorded in `docs/viewer/vendor/VERSIONS.txt`), lazy-imported on first tap of **Track** (`RunningMode: "IMAGE"`, `delegate: "CPU"`, `<= 320 px` rotated offscreen `<canvas>`, `~8 Hz` / `125 ms` cadence), cached separately in `cammonitor-mediapipe-0.10.35`.
+  * `#active-track-canvas` sizes to the post-rotation visual dimensions of `#remote-video` (`transform: none`, DPR-capped at `2x`), keeping boxes/reticles aligned across Fit/Fill and `0°/90°/180°/270°` rotations; `#active-track-pill` dynamically clears `.hud-bar` or `#floating-battery` by `8 px`; `Escape` turns off ActiveTrack before exiting Viewer; `visibilitychange` / `pagehide` / `!available` stop and dispose cleanly.
+  * Zero `innerHTML`/`outerHTML`; 4-locale parity across all `25` Web `active_track_*` keys (`active_track_btn` + `24` mirroring Android). Verified by `tracker.test.js` and `config.test.js` (`60/60` passing).
 
 
 

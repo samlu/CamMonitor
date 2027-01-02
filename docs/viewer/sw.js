@@ -1,4 +1,5 @@
-const CACHE_NAME = "cammonitor-viewer-v19";
+const CACHE_NAME = "cammonitor-viewer-v20";
+const MEDIAPIPE_CACHE_NAME = "cammonitor-mediapipe-0.10.35";
 const APP_SHELL_URLS = [
   "./",
   "./index.html",
@@ -16,6 +17,7 @@ const APP_SHELL_URLS = [
   "./src/signaling.js",
   "./src/pairing.js",
   "./src/webrtc.js",
+  "./src/tracker.js",
   "./src/i18n.js",
   "./src/ui.js",
   "./src/logger.js"
@@ -45,7 +47,13 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((k) => k !== CACHE_NAME && k !== MEDIAPIPE_CACHE_NAME)
+            .map((k) => caches.delete(k))
+        )
+      )
       .then(() => self.clients.claim())
   );
 });
@@ -91,6 +99,24 @@ self.addEventListener("fetch", (event) => {
           return resp;
         })
         .catch(() => caches.match(request))
+    );
+    return;
+  }
+
+  // Lazy-loaded MediaPipe WASM & model assets: cache separately so app shell bumps don't re-download ~15 MB
+  if (url.pathname.includes("/vendor/mediapipe/")) {
+    event.respondWith(
+      caches.open(MEDIAPIPE_CACHE_NAME).then((cache) =>
+        cache.match(request).then((cached) => {
+          if (cached) return cached;
+          return fetch(request).then((resp) => {
+            if (resp && resp.ok) {
+              cache.put(request, resp.clone()).catch(() => {});
+            }
+            return resp;
+          });
+        })
+      )
     );
     return;
   }

@@ -28,3 +28,22 @@
 -keep class com.a0soft.gphone.camonitor.worker.ReleaseCheckWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
+
+# MediaPipe Tasks Vision 0.10.35 (AAR omits consumer proguard.txt)
+-keep class com.google.mediapipe.framework.** { *; }
+-keep class com.google.mediapipe.gpu.** { *; }
+-keep class com.google.mediapipe.tasks.core.** { *; }
+-dontwarn com.google.mediapipe.proto.CalculatorProfileProto$CalculatorProfile
+-dontwarn com.google.mediapipe.proto.GraphTemplateProto$CalculatorGraphTemplate
+
+# Google Flogger (used by MediaPipe Graph.<clinit> via FluentLogger.forEnclosingClass + Class.forName DefaultPlatform)
+-keep class com.google.common.flogger.** { *; }
+-dontwarn com.google.common.flogger.**
+
+# Protobuf-javalite reflection targets (MediaPipe graph & detector option protos)
+-keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite {
+    <fields>;
+    public static *** newBuilder();
+    public static *** getDefaultInstance();
+    public static *** parseFrom(...);
+}

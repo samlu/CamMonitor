@@ -39,6 +39,11 @@ test("docs/viewer/src/config.js, index.html CSP/SRI/Referrer, and sw.js are sync
 
   // Hardened CSP invariants
   assert.equal(actualHtml.includes("'unsafe-inline'"), false, "CSP must NOT allow 'unsafe-inline'");
+  assert.equal(actualHtml.includes("'unsafe-eval'"), false, "CSP must NOT allow 'unsafe-eval'");
+  assert.ok(
+    actualHtml.includes("script-src 'self' 'wasm-unsafe-eval'"),
+    "CSP must allow 'wasm-unsafe-eval' for client-side MediaPipe WASM without allowing JS eval"
+  );
   assert.ok(actualHtml.includes("base-uri 'self'"), "CSP must include base-uri 'self'");
   assert.ok(actualHtml.includes("form-action 'self'"), "CSP must include form-action 'self'");
   assert.ok(actualHtml.includes("object-src 'none'"), "CSP must include object-src 'none'");
@@ -62,11 +67,20 @@ test("docs/viewer/src/config.js, index.html CSP/SRI/Referrer, and sw.js are sync
     "jsQR.js SRI hash mismatch in index.html"
   );
 
-  // Service worker precaches config.js and exact versioned vendor paths
+  // Service worker precaches config.js, tracker.js, and exact versioned vendor paths — NOT lazy MediaPipe WASM/model
   const swJs = fs.readFileSync(path.join(REPO_ROOT, "docs", "viewer", "sw.js"), "utf8");
   assert.ok(swJs.includes('"./src/config.js"'), "docs/viewer/sw.js must precache ./src/config.js");
+  assert.ok(swJs.includes('"./src/tracker.js"'), "docs/viewer/sw.js must precache ./src/tracker.js");
   assert.ok(swJs.includes('"./vendor/mqtt.min.js?v=5.16.1"'), "sw.js must precache versioned mqtt.min.js");
   assert.ok(swJs.includes('"./vendor/jsQR.js?v=1.4.0"'), "sw.js must precache versioned jsQR.js");
+  const appShellMatch = swJs.match(/const APP_SHELL_URLS = \[([\s\S]*?)\];/);
+  assert.ok(appShellMatch, "sw.js must declare APP_SHELL_URLS");
+  assert.equal(
+    appShellMatch[1].includes("mediapipe"),
+    false,
+    "sw.js APP_SHELL_URLS must NOT precache lazy-loaded MediaPipe WASM/model assets"
+  );
+  assert.ok(swJs.includes("cammonitor-mediapipe-0.10.35"), "sw.js must cache lazy MediaPipe assets separately");
   assert.ok(swJs.includes('cache: "no-cache"'), "sw.js must revalidate app shell/code past HTTP max-age cache");
   const appJs = fs.readFileSync(path.join(REPO_ROOT, "docs", "viewer", "src", "app.js"), "utf8");
   assert.ok(appJs.includes('updateViaCache: "none"'), "app.js must register sw.js with updateViaCache: none");

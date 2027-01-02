@@ -14,3 +14,21 @@ CamMonitor Web Viewer Vendored Dependencies
    License: Apache-2.0
    SHA-256: BC40C8A15196236B2314DB0856F72CA0B49980CD5413B8C852A7349F5FEE0859
    SRI (SHA-384): sha384-b5Ya4Bq3qCyz39m2ISh+4DxjAIljdeFwK/BsXLuj9gugaNwAcj/ia15fxNZL9Nlx
+
+3. mediapipe/ (lazy-loaded ONLY when ActiveTrack is toggled ON; excluded from sw.js APP_SHELL_URLS)
+   Package: @mediapipe/tasks-vision@0.10.35 (https://www.npmjs.com/package/@mediapipe/tasks-vision)
+   License: Apache-2.0
+   - vision_bundle.mjs (136993 B)
+     SHA-256: 55D7AB624FBB70DCC5ADC4AE6D7EA9CFCB569139D3DBFBF2B1DEAFCB966BC0FE
+   - wasm/vision_wasm_internal.js (322044 B)
+     SHA-256: E7FD9858E8E8F221D9B96EDDC11F8E077F263E0B7BBD79D3CBE882B134274F8C
+   - wasm/vision_wasm_internal.wasm (11153617 B)
+     SHA-256: 6A5C64584C2AB61C763B6E204AFBDBC7CE1CAF7F5216187322BCA8DF94F646BC
+   - wasm/vision_wasm_nosimd_internal.js (321847 B)
+     SHA-256: 438D1FE8FF7F4D946025BC211C291543C037D8A3785ED4EEE60F1F521B236296
+   - wasm/vision_wasm_nosimd_internal.wasm (10481398 B)
+     SHA-256: 8A3092D34C79D3F57E6BA8592105E8A90F6B07C27891FFECD14CCA428BFD3E31
+   - efficientdet_lite0_int8.tflite (4602795 B)
+     Source: https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/latest/efficientdet_lite0.tflite
+     License: Apache-2.0
+     SHA-256: 0720BF247BD76E6594EA28FA9C6F7C5242BE774818997DBBEFFC4DA460C723BB

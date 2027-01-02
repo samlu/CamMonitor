@@ -41,7 +41,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -61,6 +63,14 @@ import com.a0soft.gphone.camonitor.data.signaling.MqttSignalingClient
 import com.a0soft.gphone.camonitor.log.AppLogger
 import com.a0soft.gphone.camonitor.service.CameraMonitorService
 import com.a0soft.gphone.camonitor.ui.common.AudioRoutingManager
+import com.a0soft.gphone.camonitor.ui.common.TooltipIconButton
+import android.widget.Toast
+import com.a0soft.gphone.camonitor.data.tracking.ActiveTrackClassFilter
+import com.a0soft.gphone.camonitor.data.tracking.ActiveTrackController
+import com.a0soft.gphone.camonitor.data.tracking.ActiveTrackNotice
+import com.a0soft.gphone.camonitor.data.tracking.ActiveTrackPhase
+import com.a0soft.gphone.camonitor.ui.tracking.ActiveTrackOverlay
+import com.a0soft.gphone.camonitor.ui.tracking.ActiveTrackStatusPill
 import com.a0soft.gphone.camonitor.ui.gimbal.GimbalOverlayCard
 import com.a0soft.gphone.camonitor.ui.home.CameraConnectionHistory
 import com.a0soft.gphone.camonitor.ui.home.sanitizeDeviceName
@@ -194,6 +204,49 @@ fun ViewerModeScreen(
             .contains("viewer_gimbal_speed_${targetCamera?.deviceId ?: ""}")
         mutableStateOf(hasLocal)
     }
+    val activeTrackController = remember(targetCamera?.deviceId) {
+        ActiveTrackController(
+            context = context,
+            onSendCommand = { cmd ->
+                targetCamera?.let { cam ->
+                    webRtcManager.sendDataChannelCommand(cam.deviceId, cmd)
+                }
+            }
+        )
+    }
+    val activeTrackUiState by activeTrackController.uiState.collectAsState()
+    val isActiveTrackOn = activeTrackUiState.phase != ActiveTrackPhase.OFF
+    val density = LocalDensity.current
+    var topHudHeightPx by remember { mutableIntStateOf(0) }
+    var compactBatteryHeightPx by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(rotationDegrees, activeTrackController) {
+        activeTrackController.currentUserRotationDeg = rotationDegrees.toInt()
+    }
+
+    val activeTrackInitFailedMsg = stringResource(R.string.active_track_init_failed)
+    LaunchedEffect(activeTrackUiState.notice, activeTrackInitFailedMsg) {
+        if (activeTrackUiState.notice == ActiveTrackNotice.INIT_FAILED) {
+            Toast.makeText(
+                context,
+                activeTrackInitFailedMsg,
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    DisposableEffect(activeTrackController, isActiveTrackOn) {
+        if (isActiveTrackOn) {
+            webRtcManager.remoteFrameSampler = { frame, effRot ->
+                activeTrackController.onVideoFrame(frame, effRot)
+            }
+        } else {
+            webRtcManager.remoteFrameSampler = null
+        }
+        onDispose {
+            webRtcManager.remoteFrameSampler = null
+        }
+    }
 
     val activity = context as? Activity
     val prefs = remember { context.getSharedPreferences("cammonitor_ui_prefs", Context.MODE_PRIVATE) }
@@ -230,7 +283,9 @@ fun ViewerModeScreen(
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                activeTrackController.turnOff(sendStop = true)
+            } else if (event == Lifecycle.Event.ON_RESUME) {
                 val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 if (hasMic) {
                     showMicPermissionDialog = false
@@ -257,6 +312,7 @@ fun ViewerModeScreen(
     var activePeerGeneration by remember(targetCamera?.deviceId) { mutableLongStateOf(0L) }
 
     fun resetGimbalState(sendStop: Boolean = false) {
+        activeTrackController.turnOff(sendStop = sendStop)
         if (sendStop && (isGimbalDragging || isGimbalPanelOpen)) {
             targetCamera?.let {
                 webRtcManager.sendDataChannelCommand(it.deviceId, ControlCommand.GimbalStop)
@@ -682,6 +738,7 @@ fun ViewerModeScreen(
                 }
                 is ControlCommand.GimbalStatus -> {
                     gimbalStatus = cmd
+                    activeTrackController.onGimbalStatus(cmd)
                     if (!cmd.available) {
                         isGimbalPanelOpen = false
                         isGimbalDragging = false
@@ -898,6 +955,19 @@ fun ViewerModeScreen(
             modifier = Modifier.size(viewWidth, viewHeight)
         )
 
+        // Pixel-aligned ActiveTrack bounding box overlay (intercepts box taps without hiding HUD)
+        if (isActiveTrackOn) {
+            ActiveTrackOverlay(
+                state = activeTrackUiState,
+                onOverlayTap = { nx, ny, slopX, slopY ->
+                    activeTrackController.onOverlayTap(nx, ny, slopX, slopY)
+                },
+                onTapEmpty = { isControlsVisible = !isControlsVisible },
+                onDoubleTapEmpty = { isAspectFit = !isAspectFit },
+                modifier = Modifier.size(viewWidth, viewHeight)
+            )
+        }
+
         // Overlay Controls
         AnimatedVisibility(
             visible = isControlsVisible,
@@ -915,7 +985,8 @@ fun ViewerModeScreen(
                 // Top Overlay
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
-                    shape = RoundedCornerShape(24.dp)
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.onSizeChanged { topHudHeightPx = it.height }
                 ) {
                     Row(
                         modifier = Modifier
@@ -924,10 +995,13 @@ fun ViewerModeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        IconButton(onClick = {
-                            exitViewer()
-                        }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.exit_viewer_mode))
+                        val backLabel = stringResource(R.string.exit_viewer_mode)
+                        TooltipIconButton(label = backLabel) {
+                            IconButton(onClick = {
+                                exitViewer()
+                            }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = backLabel)
+                            }
                         }
 
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1070,90 +1144,89 @@ fun ViewerModeScreen(
                             }
 
                             // Torch Button
-                            IconButton(onClick = {
-                                if (targetCamera != null) {
-                                    isTorchActive = !isTorchActive
-                                    webRtcManager.sendDataChannelCommand(
-                                        targetCamera.deviceId,
-                                        ControlCommand.Torch(isTorchActive)
+                            val torchLabel = stringResource(R.string.cd_torch)
+                            TooltipIconButton(label = torchLabel) {
+                                IconButton(onClick = {
+                                    if (targetCamera != null) {
+                                        isTorchActive = !isTorchActive
+                                        webRtcManager.sendDataChannelCommand(
+                                            targetCamera.deviceId,
+                                            ControlCommand.Torch(isTorchActive)
+                                        )
+                                    }
+                                }) {
+                                    Icon(
+                                        imageVector = if (isTorchActive) Icons.Default.FlashOn else Icons.Default.FlashOff,
+                                        contentDescription = torchLabel,
+                                        tint = if (isTorchActive) MaterialTheme.colorScheme.primary else Color.White
                                     )
                                 }
-                            }) {
-                                Icon(
-                                    imageVector = if (isTorchActive) Icons.Default.FlashOn else Icons.Default.FlashOff,
-                                    contentDescription = stringResource(R.string.cd_torch),
-                                    tint = if (isTorchActive) MaterialTheme.colorScheme.primary else Color.White
-                                )
                             }
                         }
                     }
                 }
 
-                // Bottom Action Row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    // Rotate 90 Degrees Button
-                    FilledTonalIconButton(
-                        onClick = {
-                            val newRotation = (rotationDegrees + 90f) % 360f
-                            rotationDegrees = newRotation
-                            videoAspectRatio?.let { currentAspect ->
-                                if (currentAspect > 0f) {
-                                    videoAspectRatio = 1f / currentAspect
-                                }
-                            }
-                            webRtcManager.setRemoteVideoRotation(newRotation.toInt())
-                            AppLogger.i("ViewerMode", "Rotate button clicked: new rotationDegrees=$newRotation")
-                        }
-                    ) {
-                        Icon(Icons.Default.Rotate90DegreesCw, contentDescription = stringResource(R.string.rotate_90))
-                    }
-
-                    // Aspect Ratio (Fit / Fill) Toggle Button
-                    FilledTonalIconButton(
-                        onClick = {
-                            isAspectFit = !isAspectFit
-                            AppLogger.i("ViewerMode", "Aspect Fit/Fill toggle clicked: isAspectFit=$isAspectFit")
-                        }
-                    ) {
-                        Icon(
-                            imageVector = if (isAspectFit) Icons.Default.Fullscreen else Icons.Default.FitScreen,
-                            contentDescription = if (isAspectFit) stringResource(R.string.cd_fill_screen) else stringResource(R.string.cd_fit_screen)
-                        )
-                    }
-
-                    // Gimbal Control Toggle Button (hidden when camera has no OM7 configured; dimmed when offline)
-                    if (gimbalStatus.available) {
-                        val isGimbalOnline = gimbalStatus.state == ControlCommand.GimbalStatus.STATE_CONNECTED
-                        FilledTonalIconToggleButton(
-                            checked = isGimbalPanelOpen,
-                            onCheckedChange = { open ->
-                                isGimbalPanelOpen = open
-                                if (!open) {
-                                    isGimbalDragging = false
-                                    targetCamera?.let {
-                                        webRtcManager.sendDataChannelCommand(it.deviceId, ControlCommand.GimbalStop)
+                // Bottom Action Controls: 1 row when OM7 unavailable, 2 rows when OM7 available
+                val rotateButton: @Composable () -> Unit = {
+                    val label = stringResource(R.string.rotate_90)
+                    TooltipIconButton(label = label, above = true) {
+                        FilledTonalIconButton(
+                            onClick = {
+                                val newRotation = (rotationDegrees + 90f) % 360f
+                                rotationDegrees = newRotation
+                                videoAspectRatio?.let { currentAspect ->
+                                    if (currentAspect > 0f) {
+                                        videoAspectRatio = 1f / currentAspect
                                     }
                                 }
-                            },
-                            modifier = Modifier.alpha(if (isGimbalOnline) 1f else 0.45f)
+                                webRtcManager.setRemoteVideoRotation(newRotation.toInt())
+                                AppLogger.i("ViewerMode", "Rotate button clicked: new rotationDegrees=$newRotation")
+                            }
+                        ) {
+                            Icon(Icons.Default.Rotate90DegreesCw, contentDescription = label)
+                        }
+                    }
+                }
+                val aspectButton: @Composable () -> Unit = {
+                    val label = if (isAspectFit) stringResource(R.string.cd_fill_screen) else stringResource(R.string.cd_fit_screen)
+                    TooltipIconButton(label = label, above = true) {
+                        FilledTonalIconButton(
+                            onClick = {
+                                isAspectFit = !isAspectFit
+                                AppLogger.i("ViewerMode", "Aspect Fit/Fill toggle clicked: isAspectFit=$isAspectFit")
+                            }
                         ) {
                             Icon(
-                                imageVector = Icons.Default.ControlCamera,
-                                contentDescription = stringResource(R.string.gimbal_cd_toggle)
+                                imageVector = if (isAspectFit) Icons.Default.Fullscreen else Icons.Default.FitScreen,
+                                contentDescription = label
                             )
                         }
                     }
-
-                    // Push-to-Talk Button
+                }
+                val audioButton: @Composable () -> Unit = {
+                    val label = if (isAudioEnabled) stringResource(R.string.cd_audio_playback_on) else stringResource(R.string.cd_audio_playback_off)
+                    TooltipIconButton(label = label, above = true) {
+                        FilledTonalIconToggleButton(
+                            checked = isAudioEnabled,
+                            onCheckedChange = { enabled ->
+                                isAudioEnabled = enabled
+                                securityRepo.setViewerAudioPlaybackEnabled(enabled)
+                                webRtcManager.setRemoteAudioEnabled(enabled)
+                            }
+                        ) {
+                            Icon(
+                                imageVector = if (isAudioEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                                contentDescription = label
+                            )
+                        }
+                    }
+                }
+                val pttButton: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { heightDp ->
                     Surface(
                         shape = CircleShape,
                         color = if (isPttPressed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
                         modifier = Modifier
-                            .height(56.dp)
+                            .height(heightDp)
                             .pointerInput(targetCamera?.deviceId) {
                                 detectTapGestures(
                                     onPress = {
@@ -1183,7 +1256,7 @@ fun ViewerModeScreen(
                                         try {
                                             awaitRelease()
                                         } finally {
-                                             isPttPressed = false
+                                            isPttPressed = false
                                             webRtcManager.setPttActive(false)
                                             targetCamera?.let {
                                                 webRtcManager.sendDataChannelCommand(it.deviceId, ControlCommand.PttStop)
@@ -1209,28 +1282,158 @@ fun ViewerModeScreen(
                             )
                         }
                     }
+                }
 
-                    // Audio Playback Button (Mute/Unmute)
-                    FilledTonalIconToggleButton(
-                        checked = isAudioEnabled,
-                        onCheckedChange = { enabled ->
-                            isAudioEnabled = enabled
-                            securityRepo.setViewerAudioPlaybackEnabled(enabled)
-                            webRtcManager.setRemoteAudioEnabled(enabled)
-                        }
+                if (gimbalStatus.available) {
+                    val isGimbalOnline = gimbalStatus.state == ControlCommand.GimbalStatus.STATE_CONNECTED
+                    val canStartActiveTrack = isGimbalOnline && !gimbalStatus.asleep
+                    val gimbalOfflineToastMsg = stringResource(R.string.gimbal_status_offline)
+                    val gimbalAsleepToastMsg = stringResource(R.string.gimbal_status_asleep)
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = if (isAudioEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-                            contentDescription = if (isAudioEnabled) stringResource(R.string.cd_audio_playback_on) else stringResource(R.string.cd_audio_playback_off)
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceEvenly
+                        ) {
+                            rotateButton()
+                            aspectButton()
+
+                            // Gimbal Control Toggle Button (disabled while ActiveTrack is ON)
+                            val gimbalLabel = stringResource(R.string.gimbal_cd_toggle)
+                            TooltipIconButton(label = gimbalLabel, above = true) {
+                                FilledTonalIconToggleButton(
+                                    checked = isGimbalPanelOpen,
+                                    enabled = !isActiveTrackOn,
+                                    onCheckedChange = { open ->
+                                        isGimbalPanelOpen = open
+                                        if (!open) {
+                                            isGimbalDragging = false
+                                            targetCamera?.let {
+                                                webRtcManager.sendDataChannelCommand(it.deviceId, ControlCommand.GimbalStop)
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.alpha(
+                                        when {
+                                            isActiveTrackOn -> 0.35f
+                                            isGimbalOnline -> 1f
+                                            else -> 0.45f
+                                        }
+                                    )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ControlCamera,
+                                        contentDescription = gimbalLabel
+                                    )
+                                }
+                            }
+
+                            // ActiveTrack Toggle Button (disabled while manual Gimbal panel is open)
+                            val activeTrackLabel = stringResource(R.string.active_track_cd_toggle)
+                            TooltipIconButton(label = activeTrackLabel, above = true) {
+                                FilledTonalIconToggleButton(
+                                    checked = isActiveTrackOn,
+                                    enabled = !isGimbalPanelOpen,
+                                    onCheckedChange = { enable ->
+                                        if (enable) {
+                                            if (!isGimbalOnline) {
+                                                Toast.makeText(
+                                                    context,
+                                                    gimbalOfflineToastMsg,
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            } else if (gimbalStatus.asleep) {
+                                                Toast.makeText(
+                                                    context,
+                                                    gimbalAsleepToastMsg,
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            } else {
+                                                isGimbalPanelOpen = false
+                                                isGimbalDragging = false
+                                                activeTrackController.turnOn(gimbalStatus)
+                                            }
+                                        } else {
+                                            activeTrackController.turnOff(sendStop = true)
+                                        }
+                                    },
+                                    modifier = Modifier.alpha(
+                                        when {
+                                            isGimbalPanelOpen -> 0.35f
+                                            canStartActiveTrack -> 1f
+                                            else -> 0.45f
+                                        }
+                                    )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CenterFocusStrong,
+                                        contentDescription = activeTrackLabel
+                                    )
+                                }
+                            }
+
+                            audioButton()
+                        }
+
+                        // Row 2: centered Push-to-Talk Button
+                        pttButton(if (containerWidth > containerHeight) 44.dp else 52.dp)
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        rotateButton()
+                        aspectButton()
+                        pttButton(56.dp)
+                        audioButton()
                     }
                 }
             }
         }
 
+        // Floating ActiveTrack Status Pill (stays visible when HUD auto-hides while ActiveTrack is ON)
+        if (isActiveTrackOn) {
+            val statusPillTopPadding = if (isControlsVisible) {
+                val topHudDp = if (topHudHeightPx > 0) with(density) { topHudHeightPx.toDp() } else 96.dp
+                16.dp + topHudDp + 8.dp
+            } else {
+                val compactBatDp = if (compactBatteryHeightPx > 0) with(density) { compactBatteryHeightPx.toDp() } else 28.dp
+                12.dp + compactBatDp + 8.dp
+            }
+            ActiveTrackStatusPill(
+                state = activeTrackUiState,
+                onToggleFilter = {
+                    val next = if (activeTrackUiState.classFilter == ActiveTrackClassFilter.SUBJECTS_ONLY) {
+                        ActiveTrackClassFilter.ALL_OBJECTS
+                    } else {
+                        ActiveTrackClassFilter.SUBJECTS_ONLY
+                    }
+                    activeTrackController.setClassFilter(next)
+                },
+                onUntrack = { activeTrackController.untrackManual() },
+                onClose = { activeTrackController.turnOff(sendStop = true) },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .safeDrawingPadding()
+                    .padding(top = statusPillTopPadding, start = 16.dp, end = 16.dp)
+            )
+        }
+
         // Floating OM7 Gimbal Joystick Overlay (remains visible while open even when HUD auto-hides)
-        if (isGimbalPanelOpen && gimbalStatus.available) {
+        if (isGimbalPanelOpen && gimbalStatus.available && !isActiveTrackOn) {
             val isLand = containerWidth > containerHeight
+            val gimbalBottomPadding = when {
+                !isControlsVisible -> if (isLand) 12.dp else 16.dp
+                isLand -> 116.dp
+                else -> 136.dp
+            }
             GimbalOverlayCard(
                 status = gimbalStatus,
                 selectedSpeed = gimbalSpeedPreset,
@@ -1288,7 +1491,7 @@ fun ViewerModeScreen(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .safeDrawingPadding()
-                    .padding(end = if (isLand) 12.dp else 16.dp, bottom = if (isLand) 72.dp else 88.dp)
+                    .padding(end = if (isLand) 12.dp else 16.dp, bottom = gimbalBottomPadding)
             )
         }
 
@@ -1301,6 +1504,7 @@ fun ViewerModeScreen(
                     .align(Alignment.TopEnd)
                     .safeDrawingPadding()
                     .padding(12.dp)
+                    .onSizeChanged { compactBatteryHeightPx = it.height }
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -1508,6 +1712,7 @@ fun ViewerModeScreen(
     DisposableEffect(Unit) {
         AudioRoutingManager.routeToSpeaker(context, adjustVolume = isAudioEnabled)
         onDispose {
+            activeTrackController.dispose()
             if (!isUserExited) {
                 cleanupViewerResources()
             } else {

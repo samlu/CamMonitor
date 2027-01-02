@@ -288,4 +288,30 @@
     <string name="update_check_manual">检查更新</string>
     <string name="update_status_latest">CamMonitor 已是最新版本 (%1$s)</string>
     <string name="update_status_failed">检查更新失败</string>
+
+    <!-- ActiveTrack (Android Viewer) -->
+    <string name="active_track_cd_toggle">切换智能追踪</string>
+    <string name="active_track_cd_close">关闭智能追踪</string>
+    <string name="active_track_starting">正在启动智能追踪…</string>
+    <string name="active_track_init_failed">无法启动智能追踪</string>
+    <string name="active_track_looking_for_subjects">正在寻找目标…</string>
+    <string name="active_track_tap_to_track">点击目标开始追踪</string>
+    <string name="active_track_tracking_fmt">追踪中：%1$s</string>
+    <string name="active_track_box_tap_to_untrack">点击取消追踪</string>
+    <string name="active_track_searching">目标丢失 — 搜索中…</string>
+    <string name="active_track_target_lost">目标丢失 — 请重新点击</string>
+    <string name="active_track_returning_home">正在回到原位…</string>
+    <string name="active_track_returning_center">正在回到中心位置…</string>
+    <string name="active_track_untrack">取消追踪</string>
+    <string name="active_track_filter_subjects">人物与动物</string>
+    <string name="active_track_filter_all">全部</string>
+    <string name="active_track_paused_handle">已暂停 — OM7 手柄操作中</string>
+    <string name="active_track_paused_busy">已暂停 — 其他观看端控制中</string>
+    <string name="active_track_paused_asleep">已暂停 — OM7 待机中</string>
+    <string name="active_track_paused_offline">已暂停 — OM7 已离线</string>
+    <string name="active_track_label_person">人物</string>
+    <string name="active_track_label_dog">狗</string>
+    <string name="active_track_label_cat">猫</string>
+    <string name="active_track_label_bird">鸟</string>
+    <string name="active_track_label_animal">动物</string>
 </resources>

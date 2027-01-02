@@ -334,6 +334,10 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+        ndk {
+            // Trim emulator-only x86/x86_64 native libs (MediaPipe + WebRTC) to halve APK size.
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     signingConfigs {
@@ -379,6 +383,10 @@ android {
             excludes += "META-INF/io.netty.versions.properties"
             excludes += "META-INF/services/reactor.blockhound.integration.BlockHoundIntegration"
         }
+    }
+
+    androidResources {
+        noCompress += "tflite"
     }
 
     testOptions {
@@ -450,6 +458,9 @@ dependencies {
 
     // DJI Osmo Mobile 7 (OM7) Gimbal Controller
     implementation(libs.om7lib)
+
+    // MediaPipe Tasks Vision (ActiveTrack on-device object detection)
+    implementation(libs.mediapipe.tasks.vision)
 
     // Testing
     testImplementation(libs.junit)

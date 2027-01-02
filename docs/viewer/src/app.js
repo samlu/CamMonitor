@@ -10,6 +10,15 @@ import {
 import { createSignalingClient } from "./signaling.js";
 import { createIndexedDbStore, MAX_PAIRED_CAMERAS } from "./storage.js";
 import {
+  ActiveTrackClassFilter,
+  ActiveTrackNotice,
+  ActiveTrackPauseReason,
+  ActiveTrackPhase,
+  computeUprightFrameSize,
+  createActiveTrackStateMachine,
+  framingPoint
+} from "./tracker.js";
+import {
   computeRotatedVideoLayout,
   createGimbalThrottler,
   detectAndroidBrowser,
@@ -60,6 +69,23 @@ let gimbalKeepaliveTimer = null;
 let gimbalPointerId = null;
 let gimbalHeldVector = { yaw: 0, pitch: 0 };
 const gimbalKeysHeld = new Set();
+
+const ACTIVE_TRACK_SAMPLE_INTERVAL_MS = 125;
+const ACTIVE_TRACK_MODEL_URL = "./vendor/mediapipe/efficientdet_lite0_int8.tflite";
+const ACTIVE_TRACK_WASM_DIR = "./vendor/mediapipe/wasm";
+const ACTIVE_TRACK_MODULE_URL = "../vendor/mediapipe/vision_bundle.mjs";
+const activeTrackMachine = createActiveTrackStateMachine();
+let activeTrackDetector = null;
+let activeTrackLoadPromise = null;
+let activeTrackRunToken = 0;
+let activeTrackSampleTimer = null;
+let activeTrackTickTimer = null;
+let activeTrackNoticeTimer = null;
+let activeTrackSampling = false;
+let activeTrackLastSampleMs = 0;
+let activeTrackWorkCanvas = null;
+let activeTrackWorkCtx = null;
+let activeTrackVideoLayout = null;
 
 function createDefaultGimbalStatus() {
   return {
@@ -150,6 +176,18 @@ function applyTranslations() {
   if (settingsLangVal) {
     settingsLangVal.textContent = getLanguageOptionLabel(localePref, t);
   }
+  const trackBtn = $("ctrl-active-track-btn");
+  if (trackBtn) {
+    const label = t("active_track_cd_toggle");
+    trackBtn.setAttribute("aria-label", label);
+    trackBtn.setAttribute("title", label);
+  }
+  const trackCloseBtn = $("active-track-close-btn");
+  if (trackCloseBtn) {
+    const label = t("active_track_cd_close");
+    trackCloseBtn.setAttribute("aria-label", label);
+    trackCloseBtn.setAttribute("title", label);
+  }
   const pasteInput = $("pair-paste-input");
   if (pasteInput) {
     pasteInput.placeholder = t("pair_paste_placeholder", {
@@ -198,6 +236,27 @@ function syncVideoLayout() {
   video.style.height = `${layout.height}px`;
   video.style.objectFit = viewerState.fitMode === "fill" ? "cover" : "contain";
   video.style.transform = layout.transform;
+
+  const rot = ((viewerState.rotationDeg % 360) + 360) % 360;
+  const swapped = rot === 90 || rot === 270;
+  const cssW = Math.max(1, Math.round(swapped ? layout.height : layout.width));
+  const cssH = Math.max(1, Math.round(swapped ? layout.width : layout.height));
+  activeTrackVideoLayout = { cssW, cssH };
+
+  const canvas = $("active-track-canvas");
+  if (canvas) {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.style.width = `${cssW}px`;
+    canvas.style.height = `${cssH}px`;
+    const bw = Math.max(1, Math.round(cssW * dpr));
+    const bh = Math.max(1, Math.round(cssH * dpr));
+    if (canvas.width !== bw || canvas.height !== bh) {
+      canvas.width = bw;
+      canvas.height = bh;
+    }
+  }
+  renderActiveTrackOverlay();
+  positionActiveTrackPill();
 }
 
 function syncAudioElement() {
@@ -346,18 +405,520 @@ function applyGimbalKeys() {
   emitGimbalMove(yaw, pitch);
 }
 
+function localizedActiveTrackLabel(label) {
+  const key = String(label || "").trim().toLowerCase();
+  switch (key) {
+    case "person":
+      return t("active_track_label_person");
+    case "dog":
+      return t("active_track_label_dog");
+    case "cat":
+      return t("active_track_label_cat");
+    case "bird":
+      return t("active_track_label_bird");
+    default:
+      return t("active_track_label_animal");
+  }
+}
+
+function isActiveTrackOn() {
+  return activeTrackMachine.getState().phase !== ActiveTrackPhase.OFF;
+}
+
+function clearActiveTrackNoticeTimer() {
+  if (activeTrackNoticeTimer !== null) {
+    clearTimeout(activeTrackNoticeTimer);
+    activeTrackNoticeTimer = null;
+  }
+}
+
+function scheduleActiveTrackNoticeRefresh() {
+  clearActiveTrackNoticeTimer();
+  if (activeTrackMachine.getState().notice === ActiveTrackNotice.NONE) return;
+  activeTrackNoticeTimer = setTimeout(() => {
+    activeTrackNoticeTimer = null;
+    dispatchActiveTrackCommands(activeTrackMachine.onTick(performance.now()));
+    renderActiveTrackUi();
+  }, 3100);
+}
+
+function positionActiveTrackPill() {
+  const pill = $("active-track-pill");
+  const viewer = $("viewer-view");
+  if (!pill || !viewer || viewer.classList.contains("hidden")) return;
+  const viewerRect = viewer.getBoundingClientRect();
+  let topPx = 12;
+  if (viewerState.hudVisible) {
+    const topBar = document.querySelector("#viewer-hud .hud-bar");
+    const rect = topBar?.getBoundingClientRect();
+    if (rect && rect.height > 0) {
+      topPx = Math.max(12, Math.round(rect.bottom - viewerRect.top + 8));
+    }
+  } else {
+    const floatingBat = $("floating-battery");
+    const rect = floatingBat && !floatingBat.classList.contains("hidden")
+      ? floatingBat.getBoundingClientRect()
+      : null;
+    if (rect && rect.height > 0) {
+      topPx = Math.max(12, Math.round(rect.bottom - viewerRect.top + 8));
+    }
+  }
+  pill.style.top = `${topPx}px`;
+}
+
+function dispatchActiveTrackCommands(commands) {
+  if (!commands || commands.length === 0 || !activeSession) return;
+  for (const cmd of commands) {
+    switch (cmd.type) {
+      case "MOVE":
+        activeSession.moveGimbal(cmd.yaw, cmd.pitch, cmd.speed);
+        break;
+      case "STOP":
+        activeSession.stopGimbal();
+        break;
+      case "GO_HOME":
+        activeSession.goGimbalHome();
+        break;
+      case "RECENTER":
+        activeSession.recenterGimbal();
+        break;
+      default:
+        break;
+    }
+  }
+}
+
+function drawRoundedRect(ctx, x, y, w, h, r) {
+  const radius = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
+function drawCornerBrackets(ctx, x, y, w, h, len) {
+  ctx.beginPath();
+  // Top-left
+  ctx.moveTo(x, y + len);
+  ctx.lineTo(x, y);
+  ctx.lineTo(x + len, y);
+  // Top-right
+  ctx.moveTo(x + w - len, y);
+  ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w, y + len);
+  // Bottom-right
+  ctx.moveTo(x + w, y + h - len);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x + w - len, y + h);
+  // Bottom-left
+  ctx.moveTo(x + len, y + h);
+  ctx.lineTo(x, y + h);
+  ctx.lineTo(x, y + h - len);
+  ctx.stroke();
+}
+
+function drawOverlayTag(ctx, text, anchorX, anchorY, bgColor, textColor, maxW, maxH, below = false) {
+  const fontSize = 12;
+  ctx.font = `600 ${fontSize}px system-ui, -apple-system, sans-serif`;
+  const metrics = ctx.measureText(text);
+  const padX = 7;
+  const tagW = Math.ceil(metrics.width + padX * 2);
+  const tagH = 20;
+  let tx = Math.max(4, Math.min(maxW - tagW - 4, anchorX));
+  let ty = below ? anchorY + 4 : anchorY - tagH - 4;
+  if (ty < 4) ty = below ? anchorY + 4 : anchorY + 4;
+  if (ty + tagH > maxH - 4) ty = Math.max(4, maxH - tagH - 4);
+  ctx.fillStyle = bgColor;
+  drawRoundedRect(ctx, tx, ty, tagW, tagH, 6);
+  ctx.fill();
+  ctx.fillStyle = textColor;
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, tx + padX, ty + tagH / 2 + 0.5);
+}
+
+function renderActiveTrackOverlay() {
+  const canvas = $("active-track-canvas");
+  if (!canvas) return;
+  const state = activeTrackMachine.getState();
+  const visible =
+    state.phase !== ActiveTrackPhase.OFF &&
+    state.phase !== ActiveTrackPhase.INITIALIZING &&
+    viewerState.connState === "LIVE";
+  canvas.classList.toggle("hidden", !visible);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const cssW = activeTrackVideoLayout?.cssW || Math.max(1, Math.round(canvas.width / dpr));
+  const cssH = activeTrackVideoLayout?.cssH || Math.max(1, Math.round(canvas.height / dpr));
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+  if (!visible) return;
+
+  for (const obj of state.visibleObjects) {
+    const x = obj.box.left * cssW;
+    const y = obj.box.top * cssH;
+    const w = Math.max(4, (obj.box.right - obj.box.left) * cssW);
+    const h = Math.max(4, (obj.box.bottom - obj.box.top) * cssH);
+    const labelText = `${localizedActiveTrackLabel(obj.label)} ${Math.round(obj.score * 100)}%`;
+
+    if (state.phase === ActiveTrackPhase.SELECTING) {
+      ctx.save();
+      ctx.strokeStyle = "#00e5ff";
+      ctx.lineWidth = 2;
+      drawRoundedRect(ctx, x, y, w, h, 8);
+      ctx.stroke();
+      ctx.fillStyle = "rgba(0, 229, 255, 0.08)";
+      ctx.fill();
+      drawOverlayTag(ctx, labelText, x, y, "rgba(0, 20, 26, 0.82)", "#00e5ff", cssW, cssH);
+      ctx.restore();
+    } else if (state.phase === ActiveTrackPhase.TRACKING) {
+      const len = Math.min(24, Math.max(8, Math.min(w, h) * 0.25));
+      ctx.save();
+      ctx.strokeStyle = "#00e676";
+      ctx.lineWidth = 3;
+      ctx.lineCap = "round";
+      drawCornerBrackets(ctx, x, y, w, h, len);
+      const { tx, ty } = framingPoint(obj.box, obj.label);
+      const dx = tx * cssW;
+      const dy = ty * cssH;
+      ctx.beginPath();
+      ctx.arc(dx, dy, 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = "#00e676";
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.7)";
+      ctx.stroke();
+      drawOverlayTag(ctx, labelText, x, y, "rgba(0, 28, 14, 0.82)", "#00e676", cssW, cssH);
+      drawOverlayTag(
+        ctx,
+        t("active_track_box_tap_to_untrack"),
+        x,
+        y + h,
+        "rgba(0, 0, 0, 0.65)",
+        "#ffffff",
+        cssW,
+        cssH,
+        true
+      );
+      ctx.restore();
+    } else if (state.phase === ActiveTrackPhase.LOST_GRACE) {
+      ctx.save();
+      ctx.strokeStyle = "#ffb300";
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([6, 4]);
+      drawRoundedRect(ctx, x, y, w, h, 8);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      drawOverlayTag(ctx, labelText, x, y, "rgba(38, 24, 0, 0.82)", "#ffb300", cssW, cssH);
+      ctx.restore();
+    } else if (state.phase === ActiveTrackPhase.PAUSED) {
+      const len = Math.min(24, Math.max(8, Math.min(w, h) * 0.25));
+      ctx.save();
+      ctx.strokeStyle = "#ffb300";
+      ctx.lineWidth = 3;
+      ctx.lineCap = "round";
+      drawCornerBrackets(ctx, x, y, w, h, len);
+      drawOverlayTag(ctx, labelText, x, y, "rgba(38, 24, 0, 0.82)", "#ffb300", cssW, cssH);
+      ctx.restore();
+    }
+  }
+}
+
+function renderActiveTrackUi() {
+  const s = gimbalState.status;
+  const state = activeTrackMachine.getState();
+  const trackOn = state.phase !== ActiveTrackPhase.OFF;
+  const toggleBtn = $("ctrl-active-track-btn");
+  if (toggleBtn) {
+    toggleBtn.classList.toggle("hidden", !s.available);
+    toggleBtn.classList.toggle("active", trackOn);
+    toggleBtn.disabled = s.available && gimbalState.panelOpen && !trackOn;
+  }
+
+  const pill = $("active-track-pill");
+  if (!pill) return;
+  const showPill = trackOn || state.notice !== ActiveTrackNotice.NONE;
+  pill.classList.toggle("hidden", !showPill);
+  if (!showPill) return;
+
+  const dot = $("active-track-dot");
+  dot.className = "active-track-dot";
+  if (state.phase === ActiveTrackPhase.INITIALIZING) dot.classList.add("spin");
+  else if (
+    state.phase === ActiveTrackPhase.LOST_GRACE ||
+    state.phase === ActiveTrackPhase.PAUSED ||
+    state.notice === ActiveTrackNotice.INIT_FAILED
+  ) {
+    dot.classList.add("warn");
+  } else if (state.phase === ActiveTrackPhase.TRACKING) {
+    dot.classList.add("live");
+  }
+
+  let statusText = "";
+  if (state.notice === ActiveTrackNotice.INIT_FAILED) {
+    statusText = t("active_track_init_failed");
+  } else if (state.notice === ActiveTrackNotice.RETURNING_HOME) {
+    statusText = t("active_track_returning_home");
+  } else if (state.notice === ActiveTrackNotice.RETURNING_CENTER) {
+    statusText = t("active_track_returning_center");
+  } else if (state.notice === ActiveTrackNotice.TARGET_LOST) {
+    statusText = t("active_track_target_lost");
+  } else if (state.phase === ActiveTrackPhase.INITIALIZING) {
+    statusText = t("active_track_starting");
+  } else if (state.phase === ActiveTrackPhase.SELECTING) {
+    statusText =
+      state.visibleObjects.length === 0
+        ? t("active_track_looking_for_subjects")
+        : t("active_track_tap_to_track");
+  } else if (state.phase === ActiveTrackPhase.TRACKING) {
+    statusText = t("active_track_tracking_fmt", {
+      label: localizedActiveTrackLabel(state.activeLabel)
+    });
+  } else if (state.phase === ActiveTrackPhase.LOST_GRACE) {
+    statusText = t("active_track_searching");
+  } else if (state.phase === ActiveTrackPhase.PAUSED) {
+    if (state.pauseReason === ActiveTrackPauseReason.HANDLE_ACTIVE) {
+      statusText = t("active_track_paused_handle");
+    } else if (state.pauseReason === ActiveTrackPauseReason.BUSY) {
+      statusText = t("active_track_paused_busy");
+    } else if (state.pauseReason === ActiveTrackPauseReason.ASLEEP) {
+      statusText = t("active_track_paused_asleep");
+    } else {
+      statusText = t("active_track_paused_offline");
+    }
+  }
+  $("active-track-status-text").textContent = statusText;
+
+  const filterBtn = $("active-track-filter-btn");
+  const showFilter = state.phase === ActiveTrackPhase.SELECTING;
+  filterBtn.classList.toggle("hidden", !showFilter);
+  if (showFilter) {
+    filterBtn.textContent = t(
+      state.classFilter === ActiveTrackClassFilter.SUBJECTS_ONLY
+        ? "active_track_filter_subjects"
+        : "active_track_filter_all"
+    );
+  }
+
+  const untrackBtn = $("active-track-untrack-btn");
+  const showUntrack =
+    state.phase === ActiveTrackPhase.TRACKING ||
+    state.phase === ActiveTrackPhase.LOST_GRACE ||
+    state.phase === ActiveTrackPhase.PAUSED;
+  untrackBtn.classList.toggle("hidden", !showUntrack);
+
+  const closeBtn = $("active-track-close-btn");
+  if (closeBtn) closeBtn.classList.toggle("hidden", !trackOn);
+
+  positionActiveTrackPill();
+}
+
+async function ensureActiveTrackDetector() {
+  if (activeTrackDetector) return activeTrackDetector;
+  if (activeTrackLoadPromise) return activeTrackLoadPromise;
+  activeTrackLoadPromise = (async () => {
+    const vision = await import(ACTIVE_TRACK_MODULE_URL);
+    const filesetResolver = await vision.FilesetResolver.forVisionTasks(ACTIVE_TRACK_WASM_DIR);
+    const detector = await vision.ObjectDetector.createFromOptions(filesetResolver, {
+      baseOptions: {
+        modelAssetPath: ACTIVE_TRACK_MODEL_URL,
+        delegate: "CPU"
+      },
+      runningMode: "IMAGE",
+      scoreThreshold: 0.28,
+      maxResults: 12
+    });
+    activeTrackDetector = detector;
+    return detector;
+  })();
+  try {
+    return await activeTrackLoadPromise;
+  } finally {
+    activeTrackLoadPromise = null;
+  }
+}
+
+function closeActiveTrackDetector() {
+  const det = activeTrackDetector;
+  activeTrackDetector = null;
+  if (det && typeof det.close === "function") {
+    try {
+      det.close();
+    } catch (_) {}
+  }
+}
+
+function stopActiveTrackTimers() {
+  if (activeTrackSampleTimer !== null) {
+    clearInterval(activeTrackSampleTimer);
+    activeTrackSampleTimer = null;
+  }
+  if (activeTrackTickTimer !== null) {
+    clearInterval(activeTrackTickTimer);
+    activeTrackTickTimer = null;
+  }
+  activeTrackSampling = false;
+  activeTrackLastSampleMs = 0;
+}
+
+function turnOffActiveTrack({ sendStop = true, closeDetector = false } = {}) {
+  activeTrackRunToken += 1;
+  stopActiveTrackTimers();
+  clearActiveTrackNoticeTimer();
+  const cmds = activeTrackMachine.turnOff(sendStop);
+  dispatchActiveTrackCommands(cmds);
+  if (closeDetector) {
+    closeActiveTrackDetector();
+  }
+  renderActiveTrackOverlay();
+  renderActiveTrackUi();
+  renderGimbalUi();
+}
+
+function sampleActiveTrackFrame() {
+  if (!isActiveTrackOn() || !activeTrackDetector || activeTrackSampling) return;
+  if (viewerState.connState !== "LIVE") return;
+  const video = $("remote-video");
+  if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+  const nowMs = performance.now();
+  if (nowMs - activeTrackLastSampleMs < ACTIVE_TRACK_SAMPLE_INTERVAL_MS) return;
+
+  activeTrackSampling = true;
+  activeTrackLastSampleMs = nowMs;
+  try {
+    const size = computeUprightFrameSize(
+      video.videoWidth,
+      video.videoHeight,
+      viewerState.rotationDeg,
+      320
+    );
+    if (!activeTrackWorkCanvas) {
+      activeTrackWorkCanvas = document.createElement("canvas");
+      activeTrackWorkCtx = activeTrackWorkCanvas.getContext("2d", { willReadFrequently: false });
+    }
+    if (!activeTrackWorkCtx) return;
+    if (activeTrackWorkCanvas.width !== size.width || activeTrackWorkCanvas.height !== size.height) {
+      activeTrackWorkCanvas.width = size.width;
+      activeTrackWorkCanvas.height = size.height;
+    }
+    const ctx = activeTrackWorkCtx;
+    const rot = size.rotationDeg;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, size.width, size.height);
+    ctx.translate(size.width / 2, size.height / 2);
+    ctx.rotate((rot * Math.PI) / 180);
+    const drawW = rot === 90 || rot === 270 ? size.height : size.width;
+    const drawH = rot === 90 || rot === 270 ? size.width : size.height;
+    ctx.drawImage(video, -drawW / 2, -drawH / 2, drawW, drawH);
+
+    const result = activeTrackDetector.detect(activeTrackWorkCanvas);
+    const rawDetections = result?.detections || [];
+    const normalized = [];
+    for (const det of rawDetections) {
+      const cat = det.categories?.[0];
+      const bbox = det.boundingBox;
+      if (!cat?.categoryName || !bbox) continue;
+      normalized.push({
+        label: cat.categoryName,
+        score: cat.score,
+        box: {
+          left: bbox.originX / size.width,
+          top: bbox.originY / size.height,
+          right: (bbox.originX + bbox.width) / size.width,
+          bottom: (bbox.originY + bbox.height) / size.height
+        }
+      });
+    }
+    const cmds = activeTrackMachine.onDetections(normalized, rot, performance.now());
+    dispatchActiveTrackCommands(cmds);
+    if (activeTrackMachine.getState().notice !== ActiveTrackNotice.NONE) {
+      scheduleActiveTrackNoticeRefresh();
+    }
+    renderActiveTrackOverlay();
+    renderActiveTrackUi();
+  } catch (err) {
+    logger.w("ActiveTrack", `Detection frame error: ${err?.message || err}`);
+  } finally {
+    activeTrackSampling = false;
+  }
+}
+
+async function startActiveTrack() {
+  if (!gimbalState.status.available || gimbalState.panelOpen) return;
+  const runToken = ++activeTrackRunToken;
+  clearActiveTrackNoticeTimer();
+  dispatchActiveTrackCommands(activeTrackMachine.startInitializing(gimbalState.status));
+  renderActiveTrackOverlay();
+  renderActiveTrackUi();
+  renderGimbalUi();
+
+  try {
+    await ensureActiveTrackDetector();
+  } catch (err) {
+    if (runToken !== activeTrackRunToken) return;
+    logger.e("ActiveTrack", `Failed to initialize detector: ${err?.message || err}`);
+    stopActiveTrackTimers();
+    activeTrackMachine.onDetectorFailed(performance.now());
+    scheduleActiveTrackNoticeRefresh();
+    renderActiveTrackOverlay();
+    renderActiveTrackUi();
+    renderGimbalUi();
+    return;
+  }
+
+  if (runToken !== activeTrackRunToken) {
+    if (!activeCamera || !gimbalState.status.available) {
+      closeActiveTrackDetector();
+    }
+    return;
+  }
+  if (!gimbalState.status.available || !activeCamera) {
+    turnOffActiveTrack({ sendStop: false, closeDetector: true });
+    return;
+  }
+
+  activeTrackMachine.onDetectorReady();
+  renderActiveTrackOverlay();
+  renderActiveTrackUi();
+  renderGimbalUi();
+
+  stopActiveTrackTimers();
+  activeTrackSampleTimer = setInterval(sampleActiveTrackFrame, 60);
+  activeTrackTickTimer = setInterval(() => {
+    if (!isActiveTrackOn()) return;
+    const cmds = activeTrackMachine.onTick(performance.now());
+    dispatchActiveTrackCommands(cmds);
+    if (activeTrackMachine.getState().notice !== ActiveTrackNotice.NONE) {
+      scheduleActiveTrackNoticeRefresh();
+    }
+    renderActiveTrackOverlay();
+    renderActiveTrackUi();
+  }, 250);
+  sampleActiveTrackFrame();
+}
+
 function renderGimbalUi() {
   const s = gimbalState.status;
   const toggleBtn = $("ctrl-gimbal-btn");
   const overlay = $("gimbal-overlay");
   if (!toggleBtn || !overlay) return;
 
+  const trackOn = isActiveTrackOn();
   toggleBtn.classList.toggle("hidden", !s.available);
   const isConnected = s.state === "CONNECTED";
   toggleBtn.classList.toggle("dimmed", s.available && !isConnected);
-  toggleBtn.classList.toggle("active", gimbalState.panelOpen && s.available);
+  toggleBtn.classList.toggle("active", gimbalState.panelOpen && s.available && !trackOn);
+  toggleBtn.disabled = s.available && trackOn;
 
-  const showOverlay = gimbalState.panelOpen && s.available;
+  const showOverlay = gimbalState.panelOpen && s.available && !trackOn;
   overlay.classList.toggle("hidden", !showOverlay);
   if (!showOverlay) return;
 
@@ -463,6 +1024,8 @@ function renderViewerHud() {
   $("ctrl-ptt-label").textContent = t(viewerState.isPttActive ? "ctrl_ptt_active" : "ctrl_ptt_idle");
 
   renderGimbalUi();
+  renderActiveTrackUi();
+  positionActiveTrackPill();
 }
 
 function renderCenterOverlay() {
@@ -713,6 +1276,7 @@ function openViewer(cam) {
   };
   gimbalKeysHeld.clear();
   stopGimbalMotion();
+  turnOffActiveTrack({ sendStop: false, closeDetector: false });
 
   if (!viewerHistoryPushed) {
     try {
@@ -745,6 +1309,7 @@ function openViewer(cam) {
         clearTimeout(hudHideTimer);
         viewerState.hudVisible = true;
         if (state !== "STARTING_STREAM") {
+          turnOffActiveTrack({ sendStop: false, closeDetector: false });
           gimbalKeysHeld.clear();
           gimbalPointerId = null;
           gimbalHoldTriggered = false;
@@ -812,12 +1377,16 @@ function openViewer(cam) {
             error: cmd.error
           };
           if (!cmd.available) {
+            turnOffActiveTrack({ sendStop: false, closeDetector: true });
             gimbalState.panelOpen = false;
             gimbalKeysHeld.clear();
             gimbalPointerId = null;
             gimbalHoldTriggered = false;
             stopGimbalMotion();
           } else {
+            dispatchActiveTrackCommands(
+              activeTrackMachine.onGimbalStatus(gimbalState.status, performance.now())
+            );
             if (!isGimbalControlsEnabled()) {
               gimbalKeysHeld.clear();
               gimbalPointerId = null;
@@ -830,6 +1399,8 @@ function openViewer(cam) {
             }
           }
           renderGimbalUi();
+          renderActiveTrackUi();
+          renderActiveTrackOverlay();
           break;
         default:
           break;
@@ -860,6 +1431,7 @@ function openViewer(cam) {
 
 async function exitViewer({ fromPopState = false } = {}) {
   clearTimeout(hudHideTimer);
+  turnOffActiveTrack({ sendStop: true, closeDetector: true });
   gimbalKeysHeld.clear();
   stopGimbalMotion();
   gimbalState.panelOpen = false;
@@ -1273,12 +1845,14 @@ function wireEvents() {
 
   // OM7 Gimbal overlay controls
   $("ctrl-gimbal-btn").addEventListener("click", () => {
+    if (isActiveTrackOn()) return;
     gimbalState.panelOpen = !gimbalState.panelOpen;
     if (!gimbalState.panelOpen) {
       gimbalKeysHeld.clear();
       stopGimbalMotion();
     }
     renderGimbalUi();
+    renderActiveTrackUi();
     resetHudAutoHide();
   });
   $("gimbal-close-btn").addEventListener("click", () => {
@@ -1286,6 +1860,7 @@ function wireEvents() {
     gimbalKeysHeld.clear();
     stopGimbalMotion();
     renderGimbalUi();
+    renderActiveTrackUi();
   });
   for (const chip of document.querySelectorAll(".gimbal-speed-chip")) {
     chip.addEventListener("click", () => {
@@ -1385,6 +1960,56 @@ function wireEvents() {
     });
   }
 
+  $("ctrl-active-track-btn").addEventListener("click", () => {
+    if (isActiveTrackOn()) {
+      turnOffActiveTrack({ sendStop: true, closeDetector: false });
+    } else {
+      startActiveTrack();
+    }
+    resetHudAutoHide();
+  });
+  $("active-track-filter-btn").addEventListener("click", () => {
+    const cur = activeTrackMachine.getState().classFilter;
+    activeTrackMachine.setClassFilter(
+      cur === ActiveTrackClassFilter.SUBJECTS_ONLY
+        ? ActiveTrackClassFilter.ALL_OBJECTS
+        : ActiveTrackClassFilter.SUBJECTS_ONLY
+    );
+    renderActiveTrackUi();
+    renderActiveTrackOverlay();
+    resetHudAutoHide();
+  });
+  $("active-track-untrack-btn").addEventListener("click", () => {
+    dispatchActiveTrackCommands(activeTrackMachine.untrackManual());
+    renderActiveTrackUi();
+    renderActiveTrackOverlay();
+    resetHudAutoHide();
+  });
+  $("active-track-close-btn").addEventListener("click", () => {
+    turnOffActiveTrack({ sendStop: true, closeDetector: false });
+    resetHudAutoHide();
+  });
+  $("active-track-canvas").addEventListener("click", (e) => {
+    if (!isActiveTrackOn() || viewerState.connState !== "LIVE") return;
+    const canvas = $("active-track-canvas");
+    const rect = canvas.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return;
+    const nx = (e.clientX - rect.left) / rect.width;
+    const ny = (e.clientY - rect.top) / rect.height;
+    const slopX = 12 / rect.width;
+    const slopY = 12 / rect.height;
+    const res = activeTrackMachine.onOverlayTap(nx, ny, slopX, slopY);
+    if (!res.consumed) return;
+    e.stopPropagation();
+    try {
+      navigator.vibrate?.(20);
+    } catch (_) {}
+    dispatchActiveTrackCommands(res.commands);
+    renderActiveTrackUi();
+    renderActiveTrackOverlay();
+    resetHudAutoHide();
+  });
+
   window.addEventListener("keydown", (e) => {
     const tag = document.activeElement?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA") return;
@@ -1412,6 +2037,11 @@ function wireEvents() {
       if (!$("settings-view").classList.contains("hidden")) {
         e.preventDefault();
         closeSettingsView();
+        return;
+      }
+      if (activeCamera && isActiveTrackOn()) {
+        e.preventDefault();
+        turnOffActiveTrack({ sendStop: true, closeDetector: false });
         return;
       }
       if (activeCamera && gimbalState.panelOpen) {
@@ -1485,6 +2115,7 @@ function wireEvents() {
   window.addEventListener("online", () => signaling.handleNetworkOnline());
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
+      turnOffActiveTrack({ sendStop: true, closeDetector: false });
       gimbalKeysHeld.clear();
       gimbalPointerId = null;
       stopGimbalMotion();
@@ -1502,6 +2133,7 @@ function wireEvents() {
     }
   });
   window.addEventListener("pagehide", () => {
+    turnOffActiveTrack({ sendStop: true, closeDetector: true });
     gimbalKeysHeld.clear();
     stopGimbalMotion();
     activeSession?.stopPtt();

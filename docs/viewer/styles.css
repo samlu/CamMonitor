@@ -1189,3 +1189,114 @@ button {
     font-size: 0.8rem;
   }
 }
+
+.ctrl-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.ctrl-btn.dimmed {
+  opacity: 0.45;
+}
+
+/* ActiveTrack Overlay Canvas & Floating Status Pill */
+.active-track-canvas {
+  position: absolute;
+  cursor: crosshair;
+  z-index: 12;
+  touch-action: manipulation;
+}
+
+.active-track-pill {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  top: max(12px, env(safe-area-inset-top));
+  max-width: calc(100vw - 24px);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px 5px 12px;
+  border-radius: 999px;
+  background: rgba(30, 30, 30, 0.88);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-size: 0.78rem;
+  font-weight: 600;
+  z-index: 22;
+  pointer-events: auto;
+  white-space: nowrap;
+}
+
+.active-track-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+  flex-shrink: 0;
+}
+
+.active-track-dot.live {
+  background: var(--live);
+}
+
+.active-track-dot.warn {
+  background: var(--warn);
+}
+
+.active-track-dot.spin {
+  width: 12px;
+  height: 12px;
+  background: transparent;
+  border: 2px solid rgba(0, 229, 255, 0.3);
+  border-top-color: var(--primary);
+  animation: active-track-spin 0.8s linear infinite;
+}
+
+@keyframes active-track-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.active-track-status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.active-track-chip {
+  background: rgba(0, 229, 255, 0.18);
+  border: 1px solid rgba(0, 229, 255, 0.4);
+  color: var(--primary);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.active-track-text-btn {
+  background: transparent;
+  border: none;
+  color: var(--primary);
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 2px 6px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.active-track-close-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
