@@ -894,6 +894,282 @@ button {
   align-items: center;
 }
 
+/* Floating OM7 Gimbal Overlay */
+.ctrl-btn.dimmed {
+  opacity: 0.45;
+}
+
+.gimbal-overlay {
+  position: absolute;
+  right: max(14px, env(safe-area-inset-right));
+  bottom: max(84px, calc(env(safe-area-inset-bottom) + 74px));
+  width: 224px;
+  background: rgba(30, 30, 30, 0.90);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 20px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  z-index: 24;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.gimbal-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.gimbal-telemetry-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.gimbal-telemetry {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.72rem;
+  color: var(--live);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gimbal-telemetry.offline {
+  color: var(--text-muted);
+}
+
+.gimbal-battery {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.72rem;
+  color: var(--live);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.gimbal-battery.low {
+  color: var(--warn);
+}
+
+.gimbal-battery.offline {
+  color: var(--text-muted);
+}
+
+.gimbal-battery-icon {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+.gimbal-close-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  color: var(--text);
+  font-size: 1.15rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gimbal-close-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.gimbal-hint {
+  width: 100%;
+  font-size: 0.74rem;
+  line-height: 1.3;
+  color: var(--warn);
+  text-align: center;
+}
+
+.gimbal-pad {
+  position: relative;
+  width: 148px;
+  height: 148px;
+  border-radius: 50%;
+  background: var(--surface-high);
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+}
+
+.gimbal-pad.disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.gimbal-crosshair-h {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.18);
+  pointer-events: none;
+}
+
+.gimbal-crosshair-v {
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.18);
+  pointer-events: none;
+}
+
+.gimbal-deadzone-ring {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  pointer-events: none;
+}
+
+.gimbal-hold-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+  pointer-events: none;
+}
+
+.gimbal-hold-arc {
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 150.8;
+  stroke-dashoffset: 150.8;
+}
+
+.gimbal-puck {
+  position: absolute;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 4px rgba(0, 229, 255, 0.22);
+  pointer-events: none;
+  transform: translate(0px, 0px);
+}
+
+.gimbal-sub-hint {
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.gimbal-speed-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.gimbal-speed-chip {
+  min-width: 36px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.gimbal-speed-chip.active {
+  background: rgba(0, 229, 255, 0.2);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.gimbal-home-row {
+  width: 100%;
+  display: flex;
+  gap: 6px;
+}
+
+.gimbal-home-btn {
+  flex: 1;
+  padding: 6px 8px;
+  font-size: 0.74rem;
+  white-space: nowrap;
+}
+
+.gimbal-home-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.gimbal-pad-col,
+.gimbal-controls-col {
+  display: contents;
+}
+
+.gimbal-header { order: 1; }
+.gimbal-hint { order: 2; }
+.gimbal-pad { order: 3; }
+.gimbal-sub-hint { order: 4; }
+.gimbal-speed-row { order: 5; }
+.gimbal-home-row { order: 6; }
+
+@media (orientation: landscape) and (max-height: 520px) {
+  .gimbal-overlay {
+    width: 312px;
+    bottom: max(70px, calc(env(safe-area-inset-bottom) + 64px));
+    flex-direction: row;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 12px;
+  }
+
+  .gimbal-pad-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .gimbal-controls-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .gimbal-pad {
+    width: 124px;
+    height: 124px;
+  }
+
+  .gimbal-home-row {
+    flex-direction: column;
+    gap: 4px;
+  }
+}
+
 @media (max-width: 600px) {
   .ctrl-btn {
     padding: 8px 10px;

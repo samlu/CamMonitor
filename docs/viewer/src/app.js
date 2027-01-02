@@ -11,13 +11,17 @@ import { createSignalingClient } from "./signaling.js";
 import { createIndexedDbStore, MAX_PAIRED_CAMERAS } from "./storage.js";
 import {
   computeRotatedVideoLayout,
+  createGimbalThrottler,
   detectAndroidBrowser,
   detectDefaultViewerName,
   detectIosSafariBanner,
   formatBatteryBadge,
   formatRelativeLastConnected,
   getLanguageOptionLabel,
-  LANGUAGE_OPTIONS
+  GIMBAL_CENTER_HOLD_MS,
+  GIMBAL_CENTER_HOLD_RADIUS,
+  LANGUAGE_OPTIONS,
+  normalizeJoystickVector
 } from "./ui.js";
 import {
   createWebRtcViewerSession,
@@ -43,6 +47,43 @@ let hudHideTimer = null;
 let lastTapTime = 0;
 let viewerHistoryPushed = false;
 let settingsHistoryPushed = false;
+
+const GIMBAL_HOLD_CIRCUMFERENCE = 150.8;
+const gimbalThrottler = createGimbalThrottler();
+let gimbalHoldRaf = null;
+let gimbalHoldStartMs = 0;
+let gimbalHoldTriggered = false;
+let gimbalKeepaliveTimer = null;
+let gimbalPointerId = null;
+let gimbalHeldVector = { yaw: 0, pitch: 0 };
+const gimbalKeysHeld = new Set();
+
+function createDefaultGimbalStatus() {
+  return {
+    available: false,
+    state: "UNAVAILABLE",
+    pan: null,
+    pitch: null,
+    bat: null,
+    asleep: false,
+    handleActive: false,
+    autoOp: "NONE",
+    hasHome: false,
+    homePan: null,
+    homePitch: null,
+    speed: "MEDIUM",
+    busy: false,
+    error: null
+  };
+}
+
+let gimbalState = {
+  status: createDefaultGimbalStatus(),
+  panelOpen: false,
+  speed: "MEDIUM",
+  speedInitialized: false,
+  dragging: false
+};
 
 const WEB_CONTRIBUTORS = Object.freeze([
   { name: "samlu", handle: "@samlu", url: "https://github.com/samlu" },
@@ -164,12 +205,190 @@ function syncAudioElement() {
 
 function resetHudAutoHide() {
   clearTimeout(hudHideTimer);
-  if (viewerState.hudVisible && activeCamera && viewerState.connState === "LIVE") {
+  if (viewerState.hudVisible && activeCamera && viewerState.connState === "LIVE" && !gimbalState.dragging) {
     hudHideTimer = setTimeout(() => {
+      if (gimbalState.dragging) return;
       viewerState.hudVisible = false;
       renderViewerHud();
     }, 5000);
   }
+}
+
+function isGimbalControlsEnabled() {
+  const s = gimbalState.status;
+  return s.available && s.state === "CONNECTED" && !s.asleep && !s.handleActive && !s.busy;
+}
+
+function setGimbalHoldProgress(fraction) {
+  const arc = $("gimbal-hold-arc");
+  if (!arc) return;
+  const clamped = Math.max(0, Math.min(1, fraction));
+  arc.style.strokeDashoffset = String(GIMBAL_HOLD_CIRCUMFERENCE * (1 - clamped));
+}
+
+function cancelGimbalCenterHold() {
+  if (gimbalHoldRaf !== null) {
+    cancelAnimationFrame(gimbalHoldRaf);
+    gimbalHoldRaf = null;
+  }
+  gimbalHoldStartMs = 0;
+  setGimbalHoldProgress(0);
+}
+
+function startGimbalCenterHold() {
+  cancelGimbalCenterHold();
+  gimbalHoldTriggered = false;
+  gimbalHoldStartMs = performance.now();
+  const tick = () => {
+    const elapsed = performance.now() - gimbalHoldStartMs;
+    const progress = elapsed / GIMBAL_CENTER_HOLD_MS;
+    if (progress >= 1) {
+      gimbalHoldTriggered = true;
+      cancelGimbalCenterHold();
+      stopGimbalMotion();
+      if (isGimbalControlsEnabled()) {
+        navigator.vibrate?.(25);
+        activeSession?.recenterGimbal();
+      }
+      return;
+    }
+    setGimbalHoldProgress(progress);
+    gimbalHoldRaf = requestAnimationFrame(tick);
+  };
+  gimbalHoldRaf = requestAnimationFrame(tick);
+}
+
+function setGimbalPuckPosition(yaw, pitch) {
+  const pad = $("gimbal-pad");
+  const puck = $("gimbal-puck");
+  if (!pad || !puck) return;
+  const maxPx = Math.max(1, pad.clientWidth / 2 - puck.offsetWidth / 2 - 4);
+  puck.style.transform = `translate(${Math.round(yaw * maxPx)}px, ${Math.round(-pitch * maxPx)}px)`;
+}
+
+function ensureGimbalKeepalive() {
+  if (gimbalKeepaliveTimer !== null) return;
+  gimbalKeepaliveTimer = setInterval(() => {
+    if (!isGimbalControlsEnabled()) {
+      stopGimbalMotion();
+      return;
+    }
+    if (gimbalHeldVector.yaw === 0 && gimbalHeldVector.pitch === 0) return;
+    if (gimbalThrottler.shouldSendKeepalive(performance.now())) {
+      activeSession?.moveGimbal(gimbalHeldVector.yaw, gimbalHeldVector.pitch, gimbalState.speed);
+    }
+  }, 50);
+}
+
+function clearGimbalKeepalive() {
+  if (gimbalKeepaliveTimer !== null) {
+    clearInterval(gimbalKeepaliveTimer);
+    gimbalKeepaliveTimer = null;
+  }
+}
+
+function emitGimbalMove(yaw, pitch) {
+  gimbalHeldVector = { yaw, pitch };
+  if (yaw === 0 && pitch === 0) {
+    stopGimbalMotion();
+    return;
+  }
+  ensureGimbalKeepalive();
+  if (gimbalThrottler.shouldSendMove(performance.now(), yaw, pitch)) {
+    activeSession?.moveGimbal(yaw, pitch, gimbalState.speed);
+  }
+}
+
+function stopGimbalMotion() {
+  cancelGimbalCenterHold();
+  clearGimbalKeepalive();
+  const wasActive = gimbalHeldVector.yaw !== 0 || gimbalHeldVector.pitch !== 0;
+  gimbalHeldVector = { yaw: 0, pitch: 0 };
+  gimbalState.dragging = false;
+  gimbalThrottler.reset();
+  setGimbalPuckPosition(0, 0);
+  if (wasActive) {
+    activeSession?.stopGimbal();
+  }
+  resetHudAutoHide();
+}
+
+function applyGimbalKeys() {
+  if (!gimbalState.panelOpen || !isGimbalControlsEnabled()) return;
+  let yaw = 0;
+  let pitch = 0;
+  if (gimbalKeysHeld.has("ArrowRight")) yaw += 1;
+  if (gimbalKeysHeld.has("ArrowLeft")) yaw -= 1;
+  if (gimbalKeysHeld.has("ArrowUp")) pitch += 1;
+  if (gimbalKeysHeld.has("ArrowDown")) pitch -= 1;
+  if (yaw !== 0 && pitch !== 0) {
+    const inv = 1 / Math.SQRT2;
+    yaw *= inv;
+    pitch *= inv;
+  }
+  setGimbalPuckPosition(yaw, pitch);
+  emitGimbalMove(yaw, pitch);
+}
+
+function renderGimbalUi() {
+  const s = gimbalState.status;
+  const toggleBtn = $("ctrl-gimbal-btn");
+  const overlay = $("gimbal-overlay");
+  if (!toggleBtn || !overlay) return;
+
+  toggleBtn.classList.toggle("hidden", !s.available);
+  const isConnected = s.state === "CONNECTED";
+  toggleBtn.classList.toggle("dimmed", s.available && !isConnected);
+  toggleBtn.classList.toggle("active", gimbalState.panelOpen && s.available);
+
+  const showOverlay = gimbalState.panelOpen && s.available;
+  overlay.classList.toggle("hidden", !showOverlay);
+  if (!showOverlay) return;
+
+  const tel = $("gimbal-telemetry");
+  const panStr = s.pan != null ? `${Math.round(s.pan)}°` : "--°";
+  const pitchStr = s.pitch != null ? `${Math.round(s.pitch)}°` : "--°";
+  tel.textContent = `P ${panStr} T ${pitchStr}`;
+  tel.classList.toggle("offline", !isConnected);
+
+  const batEl = $("gimbal-battery");
+  const batTextEl = $("gimbal-battery-text");
+  if (batEl && batTextEl) {
+    const hasBat = s.bat != null;
+    batEl.classList.toggle("hidden", !hasBat);
+    if (hasBat) {
+      batTextEl.textContent = `${s.bat}%`;
+      batEl.classList.toggle("offline", !isConnected);
+      batEl.classList.toggle("low", isConnected && s.bat <= 20);
+    }
+  }
+
+  const hintEl = $("gimbal-hint");
+  let hint = "";
+  if (s.error === "SHARED_APP") hint = t("gimbal_status_shared_app");
+  else if (s.error === "BT_OFF") hint = t("gimbal_status_bt_off");
+  else if (s.error === "PERMISSION") hint = t("gimbal_status_permission_needed");
+  else if (!isConnected) hint = t("gimbal_status_offline");
+  else if (s.asleep) hint = t("gimbal_status_asleep");
+  else if (s.handleActive) hint = t("gimbal_status_handle_active");
+  else if (s.busy) hint = t("gimbal_status_busy");
+  else if (s.autoOp === "RECENTER") hint = t("gimbal_status_recentering");
+  else if (s.autoOp === "GO_HOME") hint = t("gimbal_status_going_home");
+  hintEl.textContent = hint;
+  hintEl.classList.toggle("hidden", !hint);
+
+  const controlsEnabled = isGimbalControlsEnabled();
+  $("gimbal-pad").classList.toggle("disabled", !controlsEnabled);
+
+  for (const chip of document.querySelectorAll(".gimbal-speed-chip")) {
+    chip.classList.toggle("active", chip.getAttribute("data-speed") === gimbalState.speed);
+  }
+
+  $("gimbal-set-home-btn").disabled = !isConnected || s.asleep;
+  const goHomeBtn = $("gimbal-go-home-btn");
+  const isAutoMoving = s.autoOp !== "NONE";
+  goHomeBtn.textContent = t(isAutoMoving ? "action_cancel" : "gimbal_go_home");
+  goHomeBtn.disabled = !(isAutoMoving || (controlsEnabled && s.hasHome));
 }
 
 function renderViewerHud() {
@@ -226,6 +445,8 @@ function renderViewerHud() {
   const pttBtn = $("ctrl-ptt-btn");
   pttBtn.classList.toggle("transmitting", viewerState.isPttActive);
   $("ctrl-ptt-label").textContent = t(viewerState.isPttActive ? "ctrl_ptt_active" : "ctrl_ptt_idle");
+
+  renderGimbalUi();
 }
 
 function renderCenterOverlay() {
@@ -466,6 +687,16 @@ function openViewer(cam) {
     isPttActive: false,
     isAudioDucked: false
   };
+  const savedSpeed = ["SLOW", "MEDIUM", "FAST"].includes(cam.gimbalSpeedPreset) ? cam.gimbalSpeedPreset : null;
+  gimbalState = {
+    status: createDefaultGimbalStatus(),
+    panelOpen: false,
+    speed: savedSpeed || "MEDIUM",
+    speedInitialized: savedSpeed !== null,
+    dragging: false
+  };
+  gimbalKeysHeld.clear();
+  stopGimbalMotion();
 
   if (!viewerHistoryPushed) {
     try {
@@ -497,6 +728,15 @@ function openViewer(cam) {
       } else {
         clearTimeout(hudHideTimer);
         viewerState.hudVisible = true;
+        if (state !== "STARTING_STREAM") {
+          gimbalKeysHeld.clear();
+          gimbalPointerId = null;
+          gimbalHoldTriggered = false;
+          stopGimbalMotion();
+          gimbalState.panelOpen = false;
+          gimbalState.status = createDefaultGimbalStatus();
+          $("gimbal-set-home-modal").classList.add("hidden");
+        }
       }
       renderViewerHud();
       renderCenterOverlay();
@@ -538,6 +778,43 @@ function openViewer(cam) {
           viewerState.fps = cmd.fps;
           renderViewerHud();
           break;
+        case "GIMBAL_STATUS":
+          gimbalState.status = {
+            available: cmd.available,
+            state: cmd.state,
+            pan: cmd.pan,
+            pitch: cmd.pitch,
+            bat: cmd.bat,
+            asleep: cmd.asleep,
+            handleActive: cmd.handleActive,
+            autoOp: cmd.autoOp,
+            hasHome: cmd.hasHome,
+            homePan: cmd.homePan,
+            homePitch: cmd.homePitch,
+            speed: cmd.speed,
+            busy: cmd.busy,
+            error: cmd.error
+          };
+          if (!cmd.available) {
+            gimbalState.panelOpen = false;
+            gimbalKeysHeld.clear();
+            gimbalPointerId = null;
+            gimbalHoldTriggered = false;
+            stopGimbalMotion();
+          } else {
+            if (!isGimbalControlsEnabled()) {
+              gimbalKeysHeld.clear();
+              gimbalPointerId = null;
+              gimbalHoldTriggered = false;
+              stopGimbalMotion();
+            }
+            if (!gimbalState.speedInitialized && ["SLOW", "MEDIUM", "FAST"].includes(cmd.speed)) {
+              gimbalState.speed = cmd.speed;
+              gimbalState.speedInitialized = true;
+            }
+          }
+          renderGimbalUi();
+          break;
         default:
           break;
       }
@@ -567,6 +844,11 @@ function openViewer(cam) {
 
 async function exitViewer({ fromPopState = false } = {}) {
   clearTimeout(hudHideTimer);
+  gimbalKeysHeld.clear();
+  stopGimbalMotion();
+  gimbalState.panelOpen = false;
+  $("gimbal-set-home-modal").classList.add("hidden");
+  renderGimbalUi();
   if (activeSession) {
     activeSession.close();
     activeSession = null;
@@ -968,6 +1250,107 @@ function wireEvents() {
     resetHudAutoHide();
   });
 
+  // OM7 Gimbal overlay controls
+  $("ctrl-gimbal-btn").addEventListener("click", () => {
+    gimbalState.panelOpen = !gimbalState.panelOpen;
+    if (!gimbalState.panelOpen) {
+      gimbalKeysHeld.clear();
+      stopGimbalMotion();
+    }
+    renderGimbalUi();
+    resetHudAutoHide();
+  });
+  $("gimbal-close-btn").addEventListener("click", () => {
+    gimbalState.panelOpen = false;
+    gimbalKeysHeld.clear();
+    stopGimbalMotion();
+    renderGimbalUi();
+  });
+  for (const chip of document.querySelectorAll(".gimbal-speed-chip")) {
+    chip.addEventListener("click", () => {
+      const next = chip.getAttribute("data-speed");
+      if (!["SLOW", "MEDIUM", "FAST"].includes(next)) return;
+      gimbalState.speed = next;
+      gimbalState.speedInitialized = true;
+      if (activeCamera) {
+        storage.updateCamera(activeCamera.deviceId, { gimbalSpeedPreset: next }).catch(() => {});
+      }
+      renderGimbalUi();
+      resetHudAutoHide();
+    });
+  }
+  $("gimbal-set-home-btn").addEventListener("click", () => {
+    $("gimbal-set-home-modal").classList.remove("hidden");
+  });
+  $("gimbal-set-home-cancel-btn").addEventListener("click", () => {
+    $("gimbal-set-home-modal").classList.add("hidden");
+  });
+  $("gimbal-set-home-confirm-btn").addEventListener("click", () => {
+    $("gimbal-set-home-modal").classList.add("hidden");
+    activeSession?.setGimbalHome();
+  });
+  $("gimbal-go-home-btn").addEventListener("click", () => {
+    if (gimbalState.status.autoOp !== "NONE") {
+      activeSession?.cancelGimbal();
+    } else {
+      activeSession?.goGimbalHome();
+    }
+  });
+
+  const gimbalPad = $("gimbal-pad");
+  const handleGimbalPointer = (e, isInitialDown) => {
+    const rect = gimbalPad.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const maxRadius = Math.max(1, Math.min(rect.width, rect.height) / 2 - 20);
+    const { yaw, pitch, mag } = normalizeJoystickVector(e.clientX - cx, e.clientY - cy, maxRadius);
+
+    if (isInitialDown && mag <= GIMBAL_CENTER_HOLD_RADIUS) {
+      setGimbalPuckPosition(yaw, pitch);
+      startGimbalCenterHold();
+      return;
+    }
+    if (gimbalHoldTriggered) return;
+    if (gimbalHoldRaf !== null && mag <= GIMBAL_CENTER_HOLD_RADIUS) {
+      setGimbalPuckPosition(yaw, pitch);
+      return;
+    }
+    if (mag > GIMBAL_CENTER_HOLD_RADIUS) {
+      cancelGimbalCenterHold();
+    }
+    setGimbalPuckPosition(yaw, pitch);
+    emitGimbalMove(yaw, pitch);
+  };
+
+  gimbalPad.addEventListener("pointerdown", (e) => {
+    if (!isGimbalControlsEnabled()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    gimbalPointerId = e.pointerId;
+    gimbalState.dragging = true;
+    clearTimeout(hudHideTimer);
+    gimbalPad.setPointerCapture?.(e.pointerId);
+    handleGimbalPointer(e, true);
+  });
+  gimbalPad.addEventListener("pointermove", (e) => {
+    if (gimbalPointerId !== e.pointerId) return;
+    if (!isGimbalControlsEnabled()) {
+      gimbalPointerId = null;
+      stopGimbalMotion();
+      return;
+    }
+    e.preventDefault();
+    handleGimbalPointer(e, false);
+  });
+  for (const evName of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    gimbalPad.addEventListener(evName, (e) => {
+      if (gimbalPointerId !== null && e.pointerId !== gimbalPointerId) return;
+      gimbalPointerId = null;
+      gimbalHoldTriggered = false;
+      stopGimbalMotion();
+    });
+  }
+
   const pttBtn = $("ctrl-ptt-btn");
   pttBtn.addEventListener("pointerdown", (e) => {
     e.preventDefault();
@@ -985,6 +1368,11 @@ function wireEvents() {
     const tag = document.activeElement?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA") return;
     if (e.code === "Escape") {
+      if (!$("gimbal-set-home-modal").classList.contains("hidden")) {
+        e.preventDefault();
+        $("gimbal-set-home-modal").classList.add("hidden");
+        return;
+      }
       if (!$("language-modal").classList.contains("hidden")) {
         e.preventDefault();
         $("language-modal").classList.add("hidden");
@@ -1005,9 +1393,37 @@ function wireEvents() {
         closeSettingsView();
         return;
       }
+      if (activeCamera && gimbalState.panelOpen) {
+        e.preventDefault();
+        gimbalState.panelOpen = false;
+        gimbalKeysHeld.clear();
+        stopGimbalMotion();
+        renderGimbalUi();
+        return;
+      }
       if (activeCamera) {
         e.preventDefault();
         exitViewer();
+        return;
+      }
+    }
+    if (activeCamera && gimbalState.panelOpen && isGimbalControlsEnabled()) {
+      if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.code)) {
+        e.preventDefault();
+        if (!gimbalKeysHeld.has(e.code)) {
+          gimbalKeysHeld.add(e.code);
+          applyGimbalKeys();
+        }
+        return;
+      }
+      if (e.code === "KeyC" && !e.repeat) {
+        e.preventDefault();
+        activeSession?.recenterGimbal();
+        return;
+      }
+      if (e.code === "KeyH" && !e.repeat && gimbalState.status.hasHome) {
+        e.preventDefault();
+        activeSession?.goGimbalHome();
         return;
       }
     }
@@ -1025,14 +1441,32 @@ function wireEvents() {
     }
   });
   window.addEventListener("keyup", (e) => {
+    if (gimbalKeysHeld.has(e.code)) {
+      gimbalKeysHeld.delete(e.code);
+      if (gimbalKeysHeld.size === 0) {
+        stopGimbalMotion();
+      } else {
+        applyGimbalKeys();
+      }
+    }
     if (e.code === "Space" && activeSession) {
       activeSession.stopPtt();
+    }
+  });
+  window.addEventListener("blur", () => {
+    if (gimbalKeysHeld.size > 0 || gimbalState.dragging || gimbalHeldVector.yaw !== 0 || gimbalHeldVector.pitch !== 0) {
+      gimbalKeysHeld.clear();
+      gimbalPointerId = null;
+      stopGimbalMotion();
     }
   });
 
   window.addEventListener("online", () => signaling.handleNetworkOnline());
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
+      gimbalKeysHeld.clear();
+      gimbalPointerId = null;
+      stopGimbalMotion();
       signaling.handlePageHidden();
     } else if (document.visibilityState === "visible") {
       signaling.handlePageVisible({ resumeIfWanted: Boolean(activeCamera) });
@@ -1047,6 +1481,8 @@ function wireEvents() {
     }
   });
   window.addEventListener("pagehide", () => {
+    gimbalKeysHeld.clear();
+    stopGimbalMotion();
     activeSession?.stopPtt();
     signaling.stopListening();
     releaseWakeLock();

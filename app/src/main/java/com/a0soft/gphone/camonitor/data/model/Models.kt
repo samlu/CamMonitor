@@ -476,6 +476,17 @@ enum class NightModeSetting {
     NORMAL
 }
 
+enum class GimbalSpeedPreset(val dps: Float) {
+    SLOW(15f),
+    MEDIUM(40f),
+    FAST(80f);
+
+    companion object {
+        fun fromWire(value: String?): GimbalSpeedPreset? =
+            entries.firstOrNull { it.name.equals(value, ignoreCase = true) }
+    }
+}
+
 sealed class ControlCommand {
     data class Torch(val enabled: Boolean) : ControlCommand()
     data class TorchReport(val enabled: Boolean) : ControlCommand()
@@ -487,6 +498,58 @@ sealed class ControlCommand {
     data class SetNightMode(val mode: String) : ControlCommand()
     data class NightModeReport(val mode: String, val isNightActive: Boolean) : ControlCommand()
     data class FpsReport(val fps: Int) : ControlCommand()
+    data class GimbalMove(val yaw: Float, val pitch: Float, val speed: String? = null) : ControlCommand()
+    object GimbalStop : ControlCommand()
+    object GimbalRecenter : ControlCommand()
+    object GimbalSetHome : ControlCommand()
+    object GimbalGoHome : ControlCommand()
+    object GimbalCancel : ControlCommand()
+    data class GimbalStatus(
+        val available: Boolean,
+        val state: String,
+        val pan: Float? = null,
+        val pitch: Float? = null,
+        val bat: Int? = null,
+        val asleep: Boolean = false,
+        val handleActive: Boolean = false,
+        val autoOp: String = AUTO_OP_NONE,
+        val hasHome: Boolean = false,
+        val homePan: Float? = null,
+        val homePitch: Float? = null,
+        val speed: String = GimbalSpeedPreset.MEDIUM.name,
+        val busy: Boolean = false,
+        val error: String? = null
+    ) : ControlCommand() {
+        companion object {
+            const val STATE_UNAVAILABLE = "UNAVAILABLE"
+            const val STATE_DISCONNECTED = "DISCONNECTED"
+            const val STATE_CONNECTING = "CONNECTING"
+            const val STATE_CONNECTED = "CONNECTED"
+            const val STATE_ERROR = "ERROR"
+
+            const val AUTO_OP_NONE = "NONE"
+            const val AUTO_OP_RECENTER = "RECENTER"
+            const val AUTO_OP_GO_HOME = "GO_HOME"
+
+            const val ERROR_SHARED_APP = "SHARED_APP"
+            const val ERROR_BT_OFF = "BT_OFF"
+            const val ERROR_PERMISSION = "PERMISSION"
+            const val ERROR_CONNECT_FAILED = "CONNECT_FAILED"
+            const val ERROR_RECENTER_FAILED = "RECENTER_FAILED"
+            const val ERROR_SET_HOME_FAILED = "SET_HOME_FAILED"
+            const val ERROR_GO_HOME_FAILED = "GO_HOME_FAILED"
+            const val ERROR_NO_HOME = "NO_HOME"
+
+            val VALID_STATES = setOf(
+                STATE_UNAVAILABLE, STATE_DISCONNECTED, STATE_CONNECTING, STATE_CONNECTED, STATE_ERROR
+            )
+            val VALID_AUTO_OPS = setOf(AUTO_OP_NONE, AUTO_OP_RECENTER, AUTO_OP_GO_HOME)
+            val VALID_ERRORS = setOf(
+                ERROR_SHARED_APP, ERROR_BT_OFF, ERROR_PERMISSION, ERROR_CONNECT_FAILED,
+                ERROR_RECENTER_FAILED, ERROR_SET_HOME_FAILED, ERROR_GO_HOME_FAILED, ERROR_NO_HOME
+            )
+        }
+    }
 
     fun toJson(): String {
         val json = JSONObject()
@@ -524,12 +587,51 @@ sealed class ControlCommand {
                 json.put("cmd", "FPS_REPORT")
                 json.put("fps", fps)
             }
+            is GimbalMove -> {
+                json.put("cmd", "GIMBAL_MOVE")
+                json.put("yaw", roundTo(yaw, 1000f).toDouble())
+                json.put("pitch", roundTo(pitch, 1000f).toDouble())
+                speed?.takeIf { it in VALID_GIMBAL_SPEEDS }?.let { json.put("speed", it) }
+            }
+            is GimbalStop -> json.put("cmd", "GIMBAL_STOP")
+            is GimbalRecenter -> json.put("cmd", "GIMBAL_RECENTER")
+            is GimbalSetHome -> json.put("cmd", "GIMBAL_SET_HOME")
+            is GimbalGoHome -> json.put("cmd", "GIMBAL_GO_HOME")
+            is GimbalCancel -> json.put("cmd", "GIMBAL_CANCEL")
+            is GimbalStatus -> {
+                json.put("cmd", "GIMBAL_STATUS")
+                json.put("available", available)
+                json.put("state", state)
+                pan?.takeIf { it.isFinite() }?.let { json.put("pan", roundTo(it, 10f).toDouble()) }
+                pitch?.takeIf { it.isFinite() }?.let { json.put("pitch", roundTo(it, 10f).toDouble()) }
+                bat?.takeIf { it in 0..100 }?.let { json.put("bat", it) }
+                json.put("asleep", asleep)
+                json.put("handleActive", handleActive)
+                json.put("autoOp", autoOp)
+                json.put("hasHome", hasHome)
+                homePan?.takeIf { it.isFinite() }?.let { json.put("homePan", roundTo(it, 10f).toDouble()) }
+                homePitch?.takeIf { it.isFinite() }?.let { json.put("homePitch", roundTo(it, 10f).toDouble()) }
+                json.put("speed", speed)
+                json.put("busy", busy)
+                error?.takeIf { it in GimbalStatus.VALID_ERRORS }?.let { json.put("error", it) }
+            }
         }
         return json.toString()
     }
 
     companion object {
         private val VALID_NIGHT_MODES = setOf("AUTO", "NIGHT", "NORMAL")
+        private val VALID_GIMBAL_SPEEDS = setOf("SLOW", "MEDIUM", "FAST")
+
+        private fun roundTo(value: Float, scale: Float): Float =
+            kotlin.math.round(value * scale) / scale
+
+        private fun optFiniteDouble(json: JSONObject, key: String, min: Double, max: Double): Float? {
+            if (!json.has(key) || json.isNull(key)) return null
+            val raw = json.optDouble(key, Double.NaN)
+            if (!raw.isFinite() || raw < min || raw > max) return null
+            return raw.toFloat()
+        }
 
         fun fromJson(jsonStr: String): ControlCommand? {
             if (jsonStr.length > ProtocolV2.MAX_DATACHANNEL_BYTES ||
@@ -575,6 +677,72 @@ sealed class ControlCommand {
                         val fps = json.getInt("fps")
                         if (fps !in 0..240) return null
                         FpsReport(fps = fps)
+                    }
+                    "GIMBAL_MOVE" -> {
+                        val yaw = optFiniteDouble(json, "yaw", -1.0, 1.0) ?: return null
+                        val pitch = optFiniteDouble(json, "pitch", -1.0, 1.0) ?: return null
+                        val speed = if (json.has("speed") && !json.isNull("speed")) {
+                            val s = json.optString("speed", "")
+                            if (s !in VALID_GIMBAL_SPEEDS) return null
+                            s
+                        } else null
+                        GimbalMove(yaw = yaw, pitch = pitch, speed = speed)
+                    }
+                    "GIMBAL_STOP" -> GimbalStop
+                    "GIMBAL_RECENTER" -> GimbalRecenter
+                    "GIMBAL_SET_HOME" -> GimbalSetHome
+                    "GIMBAL_GO_HOME" -> GimbalGoHome
+                    "GIMBAL_CANCEL" -> GimbalCancel
+                    "GIMBAL_STATUS" -> {
+                        val available = json.getBoolean("available")
+                        val state = json.getString("state")
+                        if (state !in GimbalStatus.VALID_STATES) return null
+                        val pan = if (json.has("pan") && !json.isNull("pan")) {
+                            optFiniteDouble(json, "pan", -180.0, 180.0) ?: return null
+                        } else null
+                        val pitch = if (json.has("pitch") && !json.isNull("pitch")) {
+                            optFiniteDouble(json, "pitch", -180.0, 180.0) ?: return null
+                        } else null
+                        val bat = if (json.has("bat") && !json.isNull("bat")) {
+                            val b = json.optInt("bat", -1)
+                            if (b !in 0..100) return null
+                            b
+                        } else null
+                        val autoOp = if (json.has("autoOp") && !json.isNull("autoOp")) {
+                            json.optString("autoOp", "")
+                        } else GimbalStatus.AUTO_OP_NONE
+                        if (autoOp !in GimbalStatus.VALID_AUTO_OPS) return null
+                        val homePan = if (json.has("homePan") && !json.isNull("homePan")) {
+                            optFiniteDouble(json, "homePan", -180.0, 180.0) ?: return null
+                        } else null
+                        val homePitch = if (json.has("homePitch") && !json.isNull("homePitch")) {
+                            optFiniteDouble(json, "homePitch", -180.0, 180.0) ?: return null
+                        } else null
+                        val speed = if (json.has("speed") && !json.isNull("speed")) {
+                            json.optString("speed", "")
+                        } else GimbalSpeedPreset.MEDIUM.name
+                        if (speed !in VALID_GIMBAL_SPEEDS) return null
+                        val error = if (json.has("error") && !json.isNull("error")) {
+                            val e = json.optString("error", "")
+                            if (e !in GimbalStatus.VALID_ERRORS) return null
+                            e
+                        } else null
+                        GimbalStatus(
+                            available = available,
+                            state = state,
+                            pan = pan,
+                            pitch = pitch,
+                            bat = bat,
+                            asleep = json.optBoolean("asleep", false),
+                            handleActive = json.optBoolean("handleActive", false),
+                            autoOp = autoOp,
+                            hasHome = json.optBoolean("hasHome", false),
+                            homePan = homePan,
+                            homePitch = homePitch,
+                            speed = speed,
+                            busy = json.optBoolean("busy", false),
+                            error = error
+                        )
                     }
                     else -> null
                 }

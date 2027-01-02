@@ -59,6 +59,42 @@ test("parseControlCommand round-trips all 10 variants and enforces 4 KB cap & nu
   assert.equal(parseControlCommand(JSON.stringify({ cmd: "SET_NIGHT_MODE", mode: "TURBO" })), null);
   assert.equal(parseControlCommand(JSON.stringify({ cmd: "NIGHT_MODE_REPORT", mode: "INVALID", active: true })), null);
   assert.equal(parseControlCommand(JSON.stringify({ cmd: "TORCH", enabled: "yes" })), null);
+
+  // OM7 Gimbal commands
+  const gimbalCmds = [
+    ControlCommand.gimbalMove(0.425, -0.18, "FAST"),
+    ControlCommand.gimbalMove(-1, 1),
+    ControlCommand.gimbalStop(),
+    ControlCommand.gimbalRecenter(),
+    ControlCommand.gimbalSetHome(),
+    ControlCommand.gimbalGoHome(),
+    ControlCommand.gimbalCancel(),
+    ControlCommand.gimbalStatus({
+      available: true,
+      state: "CONNECTED",
+      pan: 12.4,
+      pitch: -5.1,
+      bat: 82,
+      asleep: false,
+      handleActive: false,
+      autoOp: "GO_HOME",
+      hasHome: true,
+      homePan: 15,
+      homePitch: -4.5,
+      speed: "MEDIUM",
+      busy: false
+    })
+  ];
+  for (const c of gimbalCmds) {
+    assert.deepEqual(parseControlCommand(JSON.stringify(c)), c);
+  }
+  assert.equal(parseControlCommand(JSON.stringify({ cmd: "GIMBAL_MOVE", yaw: 1.5, pitch: 0 })), null);
+  assert.equal(parseControlCommand(JSON.stringify({ cmd: "GIMBAL_MOVE", yaw: 0.2, pitch: 0.2, speed: "TURBO" })), null);
+  assert.equal(parseControlCommand(JSON.stringify({ cmd: "GIMBAL_STATUS", available: true, state: "BOGUS" })), null);
+  assert.equal(parseControlCommand(JSON.stringify({ cmd: "GIMBAL_STATUS", available: true, state: "CONNECTED", pan: 200 })), null);
+  assert.equal(parseControlCommand(JSON.stringify({ cmd: "GIMBAL_STATUS", available: true, state: "CONNECTED", bat: 101 })), null);
+  assert.equal(parseControlCommand(JSON.stringify({ cmd: "GIMBAL_STATUS", available: true, state: "CONNECTED", autoOp: "SPIN" })), null);
+  assert.equal(parseControlCommand(JSON.stringify({ cmd: "GIMBAL_STATUS", available: true, state: "CONNECTED", error: "UNKNOWN" })), null);
 });
 
 test("ViewerConnectionProgress thresholds match Android Models.kt", () => {
@@ -504,5 +540,71 @@ test("WebRtcViewerSession fails cleanly with SIGNALING_FAILED when MQTT cannot c
   assert.equal(forceCalls, 1);
   assert.equal(states.at(-1).st, "FAILED");
   assert.equal(states.at(-1).extra.reason, "SIGNALING_FAILED");
+  session.close();
+});
+
+test("WebRtcViewerSession drops congested moveGimbal frames (>16 KB) but always delivers stopGimbal", async () => {
+  const pa = await generateIdentityKeyPair();
+  const storage = createMemoryStore();
+  await storage.getOrCreateIdentity("Test Browser");
+  await storage.saveCamera({
+    deviceId: "pa-gimbal",
+    name: "GimbalCam",
+    publicKeyBase64: pa.publicKeySpkiBase64
+  });
+  const cam = await storage.getCamera("pa-gimbal");
+
+  const signaling = {
+    onMessage: () => () => {},
+    onConnectionChange: () => () => {},
+    getActiveBrokerHost: () => "broker.hivemq.com",
+    async startListening() {
+      return true;
+    },
+    async forceReconnect() {
+      return true;
+    },
+    async sendPairedMessage() {
+      return true;
+    }
+  };
+
+  let pcRef = null;
+  const session = createWebRtcViewerSession({
+    camera: cam,
+    storage,
+    signaling,
+    peerConnectionFactory: () => {
+      pcRef = createMockPeerConnection();
+      return pcRef;
+    }
+  });
+
+  session.start();
+  await new Promise((r) => setTimeout(r, 20));
+  pcRef.localDc.readyState = "open";
+  pcRef.localDc.bufferedAmount = 0;
+
+  assert.equal(session.moveGimbal(0.5, -0.25, "FAST"), true);
+  assert.equal(session.recenterGimbal(), true);
+  assert.equal(session.setGimbalHome(), true);
+  assert.equal(session.goGimbalHome(), true);
+  assert.equal(session.cancelGimbal(), true);
+
+  // Under congestion (> 16 KB buffered), GIMBAL_MOVE is skipped while safety-critical GIMBAL_STOP still sends
+  pcRef.localDc.bufferedAmount = 20_000;
+  assert.equal(session.moveGimbal(0.8, 0.0, "FAST"), false);
+  assert.equal(session.stopGimbal(), true);
+
+  const sentCmds = pcRef.localDc.sent.map((s) => JSON.parse(s).cmd);
+  assert.deepEqual(sentCmds, [
+    "GIMBAL_MOVE",
+    "GIMBAL_RECENTER",
+    "GIMBAL_SET_HOME",
+    "GIMBAL_GO_HOME",
+    "GIMBAL_CANCEL",
+    "GIMBAL_STOP"
+  ]);
+
   session.close();
 });

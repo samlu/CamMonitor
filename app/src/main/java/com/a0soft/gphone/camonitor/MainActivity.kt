@@ -52,6 +52,7 @@ import com.a0soft.gphone.camonitor.ui.home.broadcasterLaunchRoute
 import com.a0soft.gphone.camonitor.ui.log.LogViewerScreen
 import com.a0soft.gphone.camonitor.ui.pairing.CameraPairingScreen
 import com.a0soft.gphone.camonitor.ui.pairing.ViewerPairingScreen
+import com.a0soft.gphone.camonitor.ui.settings.GimbalSettingsRoute
 import com.a0soft.gphone.camonitor.ui.settings.SettingsRoute
 import com.a0soft.gphone.camonitor.ui.theme.CamMonitorTheme
 import com.a0soft.gphone.camonitor.ui.viewer.ViewerModeScreen
@@ -65,6 +66,7 @@ enum class AppScreen {
     VIEWER_MODE,
     MANAGE_DEVICES,
     SETTINGS,
+    GIMBAL_SETTINGS,
     LOGS,
     ABOUT
 }
@@ -200,6 +202,7 @@ class MainActivity : ComponentActivity() {
             AppScreen.HOME to "home",
             AppScreen.MANAGE_DEVICES to "manage_devices",
             AppScreen.SETTINGS to "settings",
+            AppScreen.GIMBAL_SETTINGS to "gimbal_settings",
             AppScreen.LOGS to "logs",
             AppScreen.ABOUT to "about"
         )
@@ -474,8 +477,14 @@ class MainActivity : ComponentActivity() {
             }
             AppScreen.SETTINGS -> {
                 SettingsRoute(
+                    onOpenGimbal = { navigateTo(AppScreen.GIMBAL_SETTINGS) },
                     onOpenLogs = { navigateTo(AppScreen.LOGS) },
                     onOpenAbout = { navigateTo(AppScreen.ABOUT) },
+                    onBack = { navigateBack() }
+                )
+            }
+            AppScreen.GIMBAL_SETTINGS -> {
+                GimbalSettingsRoute(
                     onBack = { navigateBack() }
                 )
             }

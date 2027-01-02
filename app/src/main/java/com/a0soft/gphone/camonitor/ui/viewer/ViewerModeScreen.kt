@@ -37,6 +37,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -48,6 +49,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.a0soft.gphone.camonitor.CamMonitorApp
 import com.a0soft.gphone.camonitor.R
 import com.a0soft.gphone.camonitor.data.model.ControlCommand
+import com.a0soft.gphone.camonitor.data.model.GimbalSpeedPreset
 import com.a0soft.gphone.camonitor.data.model.NightModeSetting
 import com.a0soft.gphone.camonitor.data.model.PairedDevice
 import com.a0soft.gphone.camonitor.data.model.SignalingMessage
@@ -59,6 +61,7 @@ import com.a0soft.gphone.camonitor.data.signaling.MqttSignalingClient
 import com.a0soft.gphone.camonitor.log.AppLogger
 import com.a0soft.gphone.camonitor.service.CameraMonitorService
 import com.a0soft.gphone.camonitor.ui.common.AudioRoutingManager
+import com.a0soft.gphone.camonitor.ui.gimbal.GimbalOverlayCard
 import com.a0soft.gphone.camonitor.ui.home.CameraConnectionHistory
 import com.a0soft.gphone.camonitor.ui.home.sanitizeDeviceName
 import com.a0soft.gphone.camonitor.ui.common.BatteryHelper
@@ -171,6 +174,26 @@ fun ViewerModeScreen(
     var hasSymmetricNatError by remember { mutableStateOf(false) }
     var nightModeSetting by remember { mutableStateOf(securityRepo.getNightModeSetting()) }
     var isCameraNightActive by remember { mutableStateOf(false) }
+    var gimbalStatus by remember(targetCamera?.deviceId) {
+        mutableStateOf(
+            ControlCommand.GimbalStatus(
+                available = false,
+                state = ControlCommand.GimbalStatus.STATE_UNAVAILABLE
+            )
+        )
+    }
+    var isGimbalPanelOpen by remember(targetCamera?.deviceId) { mutableStateOf(false) }
+    var isGimbalDragging by remember(targetCamera?.deviceId) { mutableStateOf(false) }
+    var gimbalSpeedPreset by remember(targetCamera?.deviceId) {
+        val saved = context.getSharedPreferences("cammonitor_ui_prefs", Context.MODE_PRIVATE)
+            .getString("viewer_gimbal_speed_${targetCamera?.deviceId ?: ""}", null)
+        mutableStateOf(GimbalSpeedPreset.fromWire(saved) ?: GimbalSpeedPreset.MEDIUM)
+    }
+    var gimbalSpeedInitializedFromCamera by remember(targetCamera?.deviceId) {
+        val hasLocal = context.getSharedPreferences("cammonitor_ui_prefs", Context.MODE_PRIVATE)
+            .contains("viewer_gimbal_speed_${targetCamera?.deviceId ?: ""}")
+        mutableStateOf(hasLocal)
+    }
 
     val activity = context as? Activity
     val prefs = remember { context.getSharedPreferences("cammonitor_ui_prefs", Context.MODE_PRIVATE) }
@@ -233,8 +256,23 @@ fun ViewerModeScreen(
     var isUserExited by remember { mutableStateOf(false) }
     var activePeerGeneration by remember(targetCamera?.deviceId) { mutableLongStateOf(0L) }
 
+    fun resetGimbalState(sendStop: Boolean = false) {
+        if (sendStop && (isGimbalDragging || isGimbalPanelOpen)) {
+            targetCamera?.let {
+                webRtcManager.sendDataChannelCommand(it.deviceId, ControlCommand.GimbalStop)
+            }
+        }
+        isGimbalDragging = false
+        isGimbalPanelOpen = false
+        gimbalStatus = ControlCommand.GimbalStatus(
+            available = false,
+            state = ControlCommand.GimbalStatus.STATE_UNAVAILABLE
+        )
+    }
+
     fun cleanupViewerResources() {
         activePeerGeneration = 0L
+        resetGimbalState(sendStop = true)
         webRtcManager.stopViewerAudioCapture()
         AudioRoutingManager.restoreNormalMode(context)
         if (CameraMonitorService.isRunning) {
@@ -274,11 +312,13 @@ fun ViewerModeScreen(
         }
     }
 
-    // Auto-hide controls timer
-    LaunchedEffect(isControlsVisible) {
-        if (isControlsVisible) {
+    // Auto-hide controls timer (paused while actively dragging the gimbal joystick)
+    LaunchedEffect(isControlsVisible, isGimbalDragging) {
+        if (isControlsVisible && !isGimbalDragging) {
             delay(5.seconds)
-            isControlsVisible = false
+            if (!isGimbalDragging) {
+                isControlsVisible = false
+            }
         }
     }
 
@@ -300,6 +340,7 @@ fun ViewerModeScreen(
         if (isUserExited) return@LaunchedEffect
 
         activePeerGeneration = 0L
+        resetGimbalState(sendStop = true)
         webRtcManager.closePeer(targetCamera.deviceId)
         surfaceRenderer?.let { webRtcManager.attachRemoteRenderer(it) }
         val startTime = System.currentTimeMillis()
@@ -639,6 +680,16 @@ fun ViewerModeScreen(
                     isTorchActive = cmd.enabled
                     AppLogger.i("ViewerMode", "Received TorchReport from camera: enabled=${cmd.enabled}")
                 }
+                is ControlCommand.GimbalStatus -> {
+                    gimbalStatus = cmd
+                    if (!cmd.available) {
+                        isGimbalPanelOpen = false
+                        isGimbalDragging = false
+                    } else if (!gimbalSpeedInitializedFromCamera) {
+                        GimbalSpeedPreset.fromWire(cmd.speed)?.let { gimbalSpeedPreset = it }
+                        gimbalSpeedInitializedFromCamera = true
+                    }
+                }
                 else -> {}
             }
         }
@@ -706,6 +757,7 @@ fun ViewerModeScreen(
                     }
                 }
                 PeerConnection.PeerConnectionState.FAILED -> {
+                    resetGimbalState(sendStop = false)
                     connectionState = ViewerConnectionState.Failed
                     hasSymmetricNatError = true
                     val localNetDenied = Build.VERSION.SDK_INT >= 37 &&
@@ -720,6 +772,7 @@ fun ViewerModeScreen(
                     }
                 }
                 PeerConnection.PeerConnectionState.DISCONNECTED -> {
+                    resetGimbalState(sendStop = false)
                     connectionState = ViewerConnectionState.Disconnected
                     AppLogger.w("ViewerMode", "WebRTC connection disconnected, scheduling auto-reconnect in 3s")
                     if (!isUserExited) {
@@ -1072,6 +1125,29 @@ fun ViewerModeScreen(
                         )
                     }
 
+                    // Gimbal Control Toggle Button (hidden when camera has no OM7 configured; dimmed when offline)
+                    if (gimbalStatus.available) {
+                        val isGimbalOnline = gimbalStatus.state == ControlCommand.GimbalStatus.STATE_CONNECTED
+                        FilledTonalIconToggleButton(
+                            checked = isGimbalPanelOpen,
+                            onCheckedChange = { open ->
+                                isGimbalPanelOpen = open
+                                if (!open) {
+                                    isGimbalDragging = false
+                                    targetCamera?.let {
+                                        webRtcManager.sendDataChannelCommand(it.deviceId, ControlCommand.GimbalStop)
+                                    }
+                                }
+                            },
+                            modifier = Modifier.alpha(if (isGimbalOnline) 1f else 0.45f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ControlCamera,
+                                contentDescription = stringResource(R.string.gimbal_cd_toggle)
+                            )
+                        }
+                    }
+
                     // Push-to-Talk Button
                     Surface(
                         shape = CircleShape,
@@ -1150,6 +1226,70 @@ fun ViewerModeScreen(
                     }
                 }
             }
+        }
+
+        // Floating OM7 Gimbal Joystick Overlay (remains visible while open even when HUD auto-hides)
+        if (isGimbalPanelOpen && gimbalStatus.available) {
+            val isLand = containerWidth > containerHeight
+            GimbalOverlayCard(
+                status = gimbalStatus,
+                selectedSpeed = gimbalSpeedPreset,
+                isLandscape = isLand,
+                onSelectSpeed = { preset ->
+                    gimbalSpeedPreset = preset
+                    gimbalSpeedInitializedFromCamera = true
+                    targetCamera?.let { cam ->
+                        prefs.edit { putString("viewer_gimbal_speed_${cam.deviceId}", preset.name) }
+                    }
+                },
+                onMove = { yaw, pitch ->
+                    targetCamera?.let {
+                        webRtcManager.sendDataChannelCommand(
+                            it.deviceId,
+                            ControlCommand.GimbalMove(yaw, pitch, gimbalSpeedPreset.name)
+                        )
+                    }
+                },
+                onStop = {
+                    targetCamera?.let {
+                        webRtcManager.sendDataChannelCommand(it.deviceId, ControlCommand.GimbalStop)
+                    }
+                },
+                onRecenter = {
+                    targetCamera?.let {
+                        webRtcManager.sendDataChannelCommand(it.deviceId, ControlCommand.GimbalRecenter)
+                    }
+                },
+                onSetHomeConfirmed = {
+                    targetCamera?.let {
+                        webRtcManager.sendDataChannelCommand(it.deviceId, ControlCommand.GimbalSetHome)
+                    }
+                },
+                onGoHome = {
+                    targetCamera?.let {
+                        webRtcManager.sendDataChannelCommand(it.deviceId, ControlCommand.GimbalGoHome)
+                    }
+                },
+                onCancelAutoOp = {
+                    targetCamera?.let {
+                        webRtcManager.sendDataChannelCommand(it.deviceId, ControlCommand.GimbalCancel)
+                    }
+                },
+                onDragActiveChange = { active ->
+                    isGimbalDragging = active
+                },
+                onClose = {
+                    isGimbalPanelOpen = false
+                    isGimbalDragging = false
+                    targetCamera?.let {
+                        webRtcManager.sendDataChannelCommand(it.deviceId, ControlCommand.GimbalStop)
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .safeDrawingPadding()
+                    .padding(end = if (isLand) 12.dp else 16.dp, bottom = if (isLand) 72.dp else 88.dp)
+            )
         }
 
         // Persistent compact battery badge when controls are auto-hidden

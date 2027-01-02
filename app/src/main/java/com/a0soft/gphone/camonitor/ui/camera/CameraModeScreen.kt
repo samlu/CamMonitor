@@ -44,11 +44,14 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.a0soft.gphone.camonitor.CamMonitorApp
+import com.a0soft.gphone.camonitor.data.model.ControlCommand
 import com.a0soft.gphone.camonitor.data.security.SecurityRepository
 import com.a0soft.gphone.camonitor.service.CameraMonitorService
 import com.a0soft.gphone.camonitor.service.CameraStreamingState
 import com.a0soft.gphone.camonitor.ui.home.sanitizeDeviceName
+import com.a0soft.gphone.camonitor.ui.theme.StatusError
 import com.a0soft.gphone.camonitor.ui.theme.StatusLive
+import com.a0soft.gphone.camonitor.ui.theme.StatusWarning
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.webrtc.RendererCommon
@@ -76,6 +79,7 @@ fun CameraModeScreen(
     val isTorchOn by app.torchManager.isTorchOn.collectAsState()
     val isNightModeActive by app.webRtcManager.isNightModeActive.collectAsState()
     val streamFps by app.webRtcManager.streamFps.collectAsState()
+    val gimbalState by app.gimbalManager.uiState.collectAsState()
 
     LifecycleResumeEffect(Unit) {
         pairedViewersCount = securityRepo.getPairedViewers().size
@@ -493,6 +497,43 @@ fun CameraModeScreen(
                                         )
                                     }
                                     Text(pairedText, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+
+                            // OM7 Gimbal status badge (only when enabled & paired)
+                            if (gimbalState.isAvailable) {
+                                val gimbalTint = when {
+                                    gimbalState.errorCode == ControlCommand.GimbalStatus.ERROR_SHARED_APP -> StatusError
+                                    gimbalState.isConnected && !gimbalState.asleep -> StatusLive
+                                    gimbalState.isConnected && gimbalState.asleep -> StatusWarning
+                                    gimbalState.errorCode != null -> StatusError
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainer
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.ControlCamera,
+                                            contentDescription = stringResource(R.string.gimbal_settings_title),
+                                            tint = gimbalTint,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        val batText = gimbalState.battery?.percent?.let { "$it%" }
+                                            ?: if (isLandscape) "OM7" else ""
+                                        if (batText.isNotEmpty()) {
+                                            Text(
+                                                text = if (isLandscape && gimbalState.battery != null) "OM7 $batText" else batText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = gimbalTint
+                                            )
+                                        }
+                                    }
                                 }
                             }
 

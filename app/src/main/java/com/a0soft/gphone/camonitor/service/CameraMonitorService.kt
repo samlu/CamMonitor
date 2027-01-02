@@ -161,6 +161,7 @@ class CameraMonitorService : Service() {
     private var signalingJob: Job? = null
     private var signalingClientJob: Job? = null
     private var dataChannelJob: Job? = null
+    private var gimbalStatusJob: Job? = null
     private var viewersCountJob: Job? = null
 
     private var inactivityJob: Job? = null
@@ -376,6 +377,18 @@ class CameraMonitorService : Service() {
             }
         }
 
+        // Bind OM7 gimbal BLE lifecycle to CameraMonitorService (disconnects on PAUSED_INACTIVITY unless keepBtConnected=true)
+        app.webRtcManager.onPeerClosed = { peerId ->
+            app.gimbalManager.onPeerDisconnected(peerId)
+        }
+        app.gimbalManager.connectSavedIfEnabled()
+        gimbalStatusJob?.cancel()
+        gimbalStatusJob = serviceScope.launch {
+            app.gimbalManager.statusBroadcastSignal.collect {
+                sendGimbalStatusToAllPeers(app)
+            }
+        }
+
         // Track active viewers count for 15s timeout and battery broadcast
         viewersCountJob?.cancel()
         viewersCountJob = serviceScope.launch {
@@ -410,6 +423,8 @@ class CameraMonitorService : Service() {
         signalingClientJob = null
         dataChannelJob?.cancel()
         dataChannelJob = null
+        gimbalStatusJob?.cancel()
+        gimbalStatusJob = null
         viewersCountJob?.cancel()
         viewersCountJob = null
         cancelInactivityTimer()
@@ -417,6 +432,8 @@ class CameraMonitorService : Service() {
         resetCameraRecovery()
         offerDedupTracker.clearAll()
         _streamingState.value = CameraStreamingState.IDLE
+        CamMonitorApp.instance.webRtcManager.onPeerClosed = null
+        CamMonitorApp.instance.gimbalManager.disconnectForServiceStop()
         CamMonitorApp.instance.webRtcManager.stopCameraCapture()
     }
 
@@ -495,6 +512,7 @@ class CameraMonitorService : Service() {
             offerDedupTracker.clearAll()
             CamMonitorApp.instance.webRtcManager.stopCameraCapture()
             _streamingState.value = CameraStreamingState.PAUSED_INACTIVITY
+            CamMonitorApp.instance.gimbalManager.onCameraPreviewPaused()
             updateNotification(getString(R.string.notification_standby_waiting))
         }
     }
@@ -508,6 +526,7 @@ class CameraMonitorService : Service() {
         AppLogger.i(tag, "Resuming camera streaming from pause state")
         resetCameraRecovery()
         CamMonitorApp.instance.webRtcManager.startCameraCapture()
+        CamMonitorApp.instance.gimbalManager.connectSavedIfEnabled()
         _streamingState.value = CameraStreamingState.WAITING_FOR_VIEWERS
         startInactivityTimer()
     }
@@ -798,10 +817,43 @@ class CameraMonitorService : Service() {
                 app.webRtcManager.broadcastDataChannelCommand(
                     ControlCommand.TorchReport(app.torchManager.isTorchOn.value)
                 )
+                val gimbalStatus = app.gimbalManager.statusForPeer(peerId)
+                if (gimbalStatus.available) {
+                    app.webRtcManager.sendDataChannelCommand(peerId, gimbalStatus)
+                }
             }
             is ControlCommand.FpsReport -> {
                 // Not handled by sender
             }
+            is ControlCommand.GimbalMove -> {
+                app.gimbalManager.handleMove(peerId, cmd.yaw, cmd.pitch, cmd.speed)
+            }
+            is ControlCommand.GimbalStop -> {
+                app.gimbalManager.handleStop(peerId)
+            }
+            is ControlCommand.GimbalRecenter -> {
+                app.gimbalManager.handleRecenter(peerId)
+            }
+            is ControlCommand.GimbalSetHome -> {
+                app.gimbalManager.handleSetHome(peerId)
+            }
+            is ControlCommand.GimbalGoHome -> {
+                app.gimbalManager.handleGoHome(peerId)
+            }
+            is ControlCommand.GimbalCancel -> {
+                app.gimbalManager.handleCancel(peerId)
+            }
+            is ControlCommand.GimbalStatus -> {
+                // Not handled by sender
+            }
+        }
+    }
+
+    private fun sendGimbalStatusToAllPeers(app: CamMonitorApp) {
+        val peerIds = app.webRtcManager.getOpenDataChannelPeerIds()
+        for (peerId in peerIds) {
+            val status = app.gimbalManager.statusForPeer(peerId)
+            app.webRtcManager.sendDataChannelCommand(peerId, status)
         }
     }
 
@@ -814,8 +866,13 @@ class CameraMonitorService : Service() {
         super.onDestroy()
         isRunning = false
         AppLogger.i(tag, "CameraMonitorService destroyed")
+        val wasStreaming = isStreamingActive
         stopStreaming()
         CamMonitorApp.instance.webRtcManager.onCameraUnexpectedClosed = null
+        CamMonitorApp.instance.webRtcManager.onPeerClosed = null
+        if (!wasStreaming) {
+            CamMonitorApp.instance.gimbalManager.disconnectForServiceStop()
+        }
         com.a0soft.gphone.camonitor.ui.common.AudioRoutingManager.restoreNormalMode(this)
         serviceScope.cancel()
         CamMonitorApp.instance.webRtcManager.closeAll()

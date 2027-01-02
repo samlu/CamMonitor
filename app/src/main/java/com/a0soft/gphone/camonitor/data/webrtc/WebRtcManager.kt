@@ -225,6 +225,7 @@ class WebRtcManager(private val context: Context) {
     private var isCameraCapturing = false
     val isCameraCaptureActive: Boolean get() = isCameraCapturing
     var onCameraUnexpectedClosed: (() -> Unit)? = null
+    var onPeerClosed: ((String) -> Unit)? = null
     private var cameraXCapturer: com.a0soft.gphone.camonitor.data.camera.CameraXVideoCapturer? = null
 
     private val _isNightModeActive = MutableStateFlow(false)
@@ -664,6 +665,17 @@ class WebRtcManager(private val context: Context) {
                     } catch (e: Exception) {
                         AppLogger.e(tag, "Failed to send initial TorchReport command", e)
                     }
+
+                    try {
+                        val gimbalStatus = com.a0soft.gphone.camonitor.CamMonitorApp.instance.gimbalManager.statusForPeer(peerId)
+                        if (gimbalStatus.available) {
+                            val bytes = gimbalStatus.toJson().toByteArray(Charsets.UTF_8)
+                            dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))
+                            AppLogger.d(tag, "Sent initial GimbalStatus on DataChannel open to $peerId: state=${gimbalStatus.state}")
+                        }
+                    } catch (e: Exception) {
+                        AppLogger.w(tag, "Failed to send initial GimbalStatus command: ${e.message}")
+                    }
                 }
             }
         }
@@ -675,7 +687,11 @@ class WebRtcManager(private val context: Context) {
                 val state = dc.state()
                 AppLogger.i(tag, "DataChannel state for $peerId: $state")
                 if (state == DataChannel.State.CLOSED) {
-                    dataChannels[peerId]?.removeAll { it === dc }
+                    val remaining = dataChannels[peerId]
+                    remaining?.removeAll { it === dc }
+                    if (remaining == null || remaining.none { it.state() == DataChannel.State.OPEN }) {
+                        onPeerClosed?.invoke(peerId)
+                    }
                 } else {
                     sendInitialStatusIfOpen()
                 }
@@ -692,7 +708,11 @@ class WebRtcManager(private val context: Context) {
                 val jsonStr = String(data, Charsets.UTF_8)
                 val cmd = ControlCommand.fromJson(jsonStr)
                 if (cmd != null) {
-                    AppLogger.i(tag, "Received DataChannel command from $peerId: ${jsonStr.take(200)}")
+                    if (cmd is ControlCommand.GimbalMove) {
+                        AppLogger.d(tag, "Received GimbalMove from $peerId: yaw=${cmd.yaw}, pitch=${cmd.pitch}, speed=${cmd.speed}")
+                    } else {
+                        AppLogger.i(tag, "Received DataChannel command from $peerId: ${jsonStr.take(200)}")
+                    }
                     if (cmd is ControlCommand.FpsReport) {
                         _remoteStreamFps.value = cmd.fps
                     }
@@ -728,6 +748,11 @@ class WebRtcManager(private val context: Context) {
             sendDataChannelCommand(peerId, cmd)
         }
     }
+
+    fun getOpenDataChannelPeerIds(): List<String> =
+        dataChannels.entries.filter { (_, list) ->
+            list.any { it.state() == DataChannel.State.OPEN }
+        }.map { it.key }
 
     fun attachLocalRenderer(renderer: SurfaceViewRenderer) {
         localRenderer = renderer
@@ -969,10 +994,12 @@ class WebRtcManager(private val context: Context) {
             _peerConnectionState.value = PeerConnectionStateEvent(null, 0L, PeerConnection.PeerConnectionState.NEW)
         }
         updateActiveViewersCount()
+        onPeerClosed?.invoke(peerId)
         AppLogger.i(tag, "Closed WebRTC connection with $peerId")
     }
 
     fun closeAll() {
+        val closedPeerIds = (peerConnections.keys + dataChannels.keys).toSet()
         peerConnections.keys.forEach { peerConnectionGenerations.merge(it, 1L, Long::plus) }
         peerConnectionStates.clear()
         _connectionState.value = PeerConnection.PeerConnectionState.NEW
@@ -1006,6 +1033,7 @@ class WebRtcManager(private val context: Context) {
         remoteAudioTrack = null
         remoteAudioTracks.clear()
         isRemoteAudioEnabled = false
+        closedPeerIds.forEach { onPeerClosed?.invoke(it) }
         AppLogger.i(tag, "All WebRTC connections closed")
     }
 }

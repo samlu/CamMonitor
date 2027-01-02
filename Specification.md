@@ -665,9 +665,18 @@ Every v2 signaling envelope published on the public MQTT broker carries **zero p
   * **Section — General (`settings_section_general`):**
     * **App Language (`language_picker_title`):** Displays the currently selected language label as subtitle (`languageLabelResId()`). Tapping opens the **Language Picker Dialog** (`"System Default"`, `"简体中文"`, `"繁體中文（台灣）"`, `"English"`, `"日本語"`, plus `"System Language Settings"` on Android 13+). Switching language preserves the `HOME → SETTINGS` back stack across Activity recreation via `rememberSaveable` (`MainActivity.saveSafeBackStack` / `restoreSafeBackStack`).
     * **System Logs (`system_logs`):** Displays `settings_logs_desc` subtitle with trailing chevron; tapping navigates to `AppScreen.LOGS`.
+  * **Section — Hardware (`settings_section_hardware`):**
+    * **OM7 Gimbal (`gimbal_settings_title`):** Shows dynamic subtitle (`Off`, `Not paired`, `<deviceName> · Connected`, `<deviceName> · Connecting…`, or `<deviceName> offline` when paired & offline) and opens `AppScreen.GIMBAL_SETTINGS` (`GimbalSettingsScreen.kt`) to enable, scan & pair (OM7/Osmo BLE devices only, with leading radio buttons per row), invert Pan/Tilt (both default **ON** for rear-camera mounting), toggle **Keep Bluetooth connected** (default **OFF**; when OFF, BLE disconnects whenever camera preview turns off during `PAUSED_INACTIVITY` standby and reconnects when preview resumes, without bouncing on rotation), manage saved **Home** pose, and test via the inline Pan/Tilt thumbstick (live `Pan X.X° · Tilt Y.Y°` readout directly above the pad; `150 ms` keepalive; hold center `600 ms` to Re-center). Steering speed (`S / M / F` — `15 / 40 / 80 °/s`, default `Medium 40 °/s`) is configured solely on the Viewer joystick panel to avoid split-brain Settings confusion.
   * **Section — About (`settings_section_about`):**
     * **About (`about_title`):** Displays `Version <VERSION_NAME>` subtitle with trailing chevron; tapping navigates to `AppScreen.ABOUT`.
 * **Architecture:** Implements `SettingsRoute` (stateful) + `SettingsScreen` (stateless, `@Preview`-enabled).
+
+### 5.9 DJI Osmo Mobile 7 (OM7) Remote Gimbal Control (`Om7Ctl`)
+* **Library & Manifest:** Integrates `io.github.samlu:om7lib:1.0.1` (with `testFixtures` `FakeGimbal`). Overrides `android.hardware.bluetooth_le` to `android:required="false"` (`tools:replace="android:required"`) so Viewer-only / non-BLE devices remain installable.
+* **Lifecycle:** Owned by `Om7GimbalManager` on `CamMonitorApp` and bound to `CameraMonitorService`. Stays connected across OLED Black Screen (while actively streaming to a viewer) and device rotation (`configChanges` + `isChangingConfigurations` guard). During 15 s `PAUSED_INACTIVITY` standby when camera preview turns off, BLE disconnects by default (`keepBtConnected = false`) and auto-reconnects when preview resumes; enabling **Keep Bluetooth connected** keeps idle BLE connected throughout standby. Disconnects cleanly on service stop.
+* **Supported Actions (No Roll / No `04/3A` Orientation):** Pan, Tilt, `600 ms` center-hold Re-center (no standalone Re-center icon button), **Set Home / Go Home** (mount-safe: substitutes current `mountState` / level roll so `moveToPose` never fires `04/3A`), and Viewer-selectable `S / M / F` speed chips (`15 / 40 / 80 °/s`).
+* **Safety & Multi-Viewer Control:** Single-controller lease, `450 ms` Camera deadman timer (+ `150 ms` Viewer hold keepalive + `om7lib` `0.2 s` BLE watchdog), `30 Hz` burst guard, physical handle stick priority (`handleActive`), and additive Protocol v2 DataChannel commands (`GIMBAL_MOVE`, `GIMBAL_STOP`, `GIMBAL_RECENTER`, `GIMBAL_SET_HOME`, `GIMBAL_GO_HOME`, `GIMBAL_CANCEL`, `GIMBAL_STATUS`).
+* **Viewer Parity:** Both Android Viewer (`ViewerModeScreen.kt` + `GimbalThumbstick.kt`) and Web Viewer (`docs/viewer/`, Pointer Events + `Arrow`/`C`/`H` keyboard shortcuts) hide the Gimbal button when `available == false` and render it dimmed when `state != "CONNECTED"`. Both display live Pan/Tilt readout on the joystick overlay and switch to a compact side-by-side layout in landscape (Android `316dp` wide / `128dp` stick; Web Viewer `@media (orientation: landscape) and (max-height: 520px)`). Full spec: [`code_review/OM7Ctrl_20270101.md`](code_review/OM7Ctrl_20270101.md).
 
 ---
 
@@ -1017,10 +1026,10 @@ To guarantee that every pre-release and final release provides a strictly monoto
   * `resolveBrokerUrl()` always returns a canonical allowlisted `wss://` URL (never echoing user-supplied ports/paths/userinfo) and supports automatic dual-broker failover (`resolveBrokerOrder` / `getAlternateBrokerUrl`).
 * **Signaling, WebRTC & DOM Hardening (`webrtc.js`, `app.js`, `sw.js`):**
   * Enforces per-attempt `sid`, caps remote/local ICE candidates at `200`, caps DataChannel payloads at `4 KB` with numeric/enum bounds validation, renders diagnostic logs exclusively via safe DOM `textContent`, and redacts full RFC-4122 UUIDs in `logger.exportText()` (matching Android `AppLogger.redactLogTextForExport()`).
-  * Service Worker (`docs/viewer/sw.js`, `cammonitor-viewer-v13`) uses **network-first** for HTML/CSS/`src/*.js` and **cache-first** for version-pinned `vendor/*` and `icons/*`.
+  * Service Worker (`docs/viewer/sw.js`, `cammonitor-viewer-v17`) uses **network-first** for HTML/CSS/`src/*.js` and **cache-first** for version-pinned `vendor/*` and `icons/*`.
 * **Automated Verification Suites:**
-  * `node --test docs/viewer/test/*.test.js` (`config.test.js`, `crypto.test.js`, `pairing.test.js`, `signaling.test.js`, `storage.test.js`, `ui-i18n.test.js`, `webrtc.test.js` — 50 tests).
-  * `.\gradlew.bat testDebugUnitTest` (211 JVM tests across 35 suites, including bidirectional Protocol v2 `WebViewerCryptoInteropTest` ↔ `interop-bridge.mjs`, `VideoOutputTargetTest`, `SettingsLogicTest`, and 4-locale `LocaleResourcesTest`).
+  * `node --test docs/viewer/test/*.test.js` (`config.test.js`, `crypto.test.js`, `pairing.test.js`, `signaling.test.js`, `storage.test.js`, `ui-i18n.test.js`, `webrtc.test.js` — 53 tests).
+  * `.\gradlew.bat testDebugUnitTest` (228 JVM tests across 37 suites, including bidirectional Protocol v2 `WebViewerCryptoInteropTest` ↔ `interop-bridge.mjs`, `VideoOutputTargetTest`, `SettingsLogicTest`, `Om7GimbalManagerTest`, `ControlCommandGimbalTest`, and 4-locale `LocaleResourcesTest`).
 
 
 

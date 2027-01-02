@@ -29,6 +29,7 @@ That spare Android phone in your drawer can be a home security camera — no acc
   - **Push-to-Talk (PTT) Intercom:** Hold the microphone button on the viewer to speak through the camera phone.
   - **Orientation & Fit Controls:** Rotate incoming video in 90° increments (0° → 90° → 180° → 270°) and toggle between Aspect Fit (full uncropped view) and Aspect Fill.
   - **Battery Monitoring:** View real-time battery percentages and charging statuses for both the camera and viewer devices.
+  - **OM7 Gimbal Control (Optional):** Remotely pan, tilt, re-center (600 ms center-hold), and use **Set Home / Go Home** on a **DJI Osmo Mobile 7** mounted camera from Android or Web Viewer (`S`/`M`/`F` speed presets: Slow `15°/s`, Medium `40°/s`, Fast `80°/s`; Web Viewer desktop shortcuts: arrow keys to pan/tilt, `C` to re-center, `H` to go home). Enable under **Settings → Hardware → OM7 Gimbal** on the camera phone (optional **Keep Bluetooth connected** toggle, off by default to disconnect BLE when standby pauses the preview).
 - **Automatic Release Detection & Notifications:** Periodically checks GitHub Releases via WorkManager (every 24 hours) with zero Google Play dependencies. Sends a system status bar notification when a new version is released even when the app is closed, and renders a convenient update banner card on the Home Screen and About Screen.
 - **Local Diagnostics:** Built-in rolling log viewer with instant share/export for troubleshooting.
 - **Multi-Language:** English, Traditional Chinese (繁體中文), Simplified Chinese (简体中文), and Japanese (日本語).

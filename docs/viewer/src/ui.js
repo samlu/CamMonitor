@@ -136,3 +136,63 @@ export function getLanguageOptionLabel(pref, t) {
   if (!match) return t("home_lang_auto");
   return match.labelKey ? t(match.labelKey) : match.label;
 }
+
+export const GIMBAL_DEADZONE_RADIUS = 0.08;
+export const GIMBAL_CENTER_HOLD_RADIUS = 0.25;
+export const GIMBAL_CENTER_HOLD_MS = 600;
+export const GIMBAL_SEND_INTERVAL_MS = 80;
+export const GIMBAL_KEEPALIVE_INTERVAL_MS = 150;
+
+/**
+ * Circularly clamps a screen-space offset from thumbstick center into normalized
+ * gimbal Pan/Tilt coordinates (+yaw = right, +pitch = up).
+ */
+export function normalizeJoystickVector(dx, dy, maxRadius) {
+  const r = Number(maxRadius) || 0;
+  if (r <= 0 || !Number.isFinite(dx) || !Number.isFinite(dy)) {
+    return { yaw: 0, pitch: 0, mag: 0 };
+  }
+  const py = -dy;
+  const dist = Math.hypot(dx, py);
+  const clamped = Math.min(dist, r);
+  const scale = dist > 0 ? clamped / dist : 0;
+  const yaw = (dx * scale) / r;
+  const pitch = (py * scale) / r;
+  return { yaw, pitch, mag: Math.hypot(yaw, pitch) };
+}
+
+export function createGimbalThrottler({
+  sendIntervalMs = GIMBAL_SEND_INTERVAL_MS,
+  keepaliveIntervalMs = GIMBAL_KEEPALIVE_INTERVAL_MS
+} = {}) {
+  let lastSentMs = -Infinity;
+  let active = false;
+  return {
+    shouldSendMove(nowMs, yaw, pitch) {
+      if (!Number.isFinite(yaw) || !Number.isFinite(pitch)) return false;
+      if (yaw === 0 && pitch === 0) return false;
+      if (!active) {
+        active = true;
+        lastSentMs = nowMs;
+        return true;
+      }
+      if (nowMs - lastSentMs >= sendIntervalMs) {
+        lastSentMs = nowMs;
+        return true;
+      }
+      return false;
+    },
+    shouldSendKeepalive(nowMs) {
+      if (!active) return false;
+      if (nowMs - lastSentMs >= keepaliveIntervalMs) {
+        lastSentMs = nowMs;
+        return true;
+      }
+      return false;
+    },
+    reset() {
+      active = false;
+      lastSentMs = -Infinity;
+    }
+  };
+}

@@ -448,10 +448,14 @@ dependencies {
     // WorkManager
     implementation(libs.androidx.work.runtime.ktx)
 
+    // DJI Osmo Mobile 7 (OM7) Gimbal Controller
+    implementation(libs.om7lib)
+
     // Testing
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.cash.turbine)
+    testImplementation(testFixtures(libs.om7lib))
 
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.espresso.core)

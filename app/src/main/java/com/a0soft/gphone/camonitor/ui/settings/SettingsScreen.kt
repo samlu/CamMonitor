@@ -24,9 +24,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.a0soft.gphone.camonitor.BuildConfig
+import com.a0soft.gphone.camonitor.CamMonitorApp
 import com.a0soft.gphone.camonitor.R
+import com.a0soft.gphone.camonitor.data.model.ControlCommand
 import com.a0soft.gphone.camonitor.ui.common.LocaleHelper
 import com.a0soft.gphone.camonitor.ui.theme.CamMonitorTheme
+import com.a0soft.gphone.om7ctl.om7.control.ConnectionState
 
 private val GroupOuterRadius = 20.dp
 private val GroupInnerRadius = 4.dp
@@ -70,18 +73,37 @@ internal fun settingsGroupItemShape(index: Int, count: Int): Shape {
 
 @Composable
 fun SettingsRoute(
+    onOpenGimbal: () -> Unit,
     onOpenLogs: () -> Unit,
     onOpenAbout: () -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val currentLanguageTag = remember(context) { LocaleHelper.getCurrentLanguageTag(context) }
+    val gimbalState by remember { CamMonitorApp.instance.gimbalManager.uiState }.collectAsState()
+    val deviceName = gimbalState.savedName ?: stringResource(R.string.gimbal_unnamed_device)
+    val gimbalSubtitle = when {
+        !gimbalState.enabled -> stringResource(R.string.gimbal_summary_off)
+        gimbalState.savedAddress == null -> stringResource(R.string.gimbal_status_not_paired)
+        gimbalState.errorCode == ControlCommand.GimbalStatus.ERROR_SHARED_APP ->
+            stringResource(R.string.gimbal_status_shared_app)
+        gimbalState.connectionInfo.state == ConnectionState.CONNECTED -> {
+            val bat = gimbalState.battery?.percent?.let { " · $it%" } ?: ""
+            "$deviceName · ${stringResource(R.string.gimbal_status_connected)}$bat"
+        }
+        gimbalState.connectionInfo.state == ConnectionState.CONNECTING ||
+            gimbalState.connectionInfo.state == ConnectionState.SETTING_UP ->
+            "$deviceName · ${stringResource(R.string.gimbal_status_connecting)}"
+        else -> stringResource(R.string.gimbal_settings_subtitle_offline, deviceName)
+    }
 
     SettingsScreen(
         currentLanguageTag = currentLanguageTag,
         versionName = BuildConfig.VERSION_NAME,
+        gimbalSubtitle = gimbalSubtitle,
         onChangeLanguage = { tag -> LocaleHelper.setLanguage(context, tag) },
         onOpenSystemLanguageSettings = { LocaleHelper.openSystemLanguageSettings(context) },
+        onOpenGimbal = onOpenGimbal,
         onOpenLogs = onOpenLogs,
         onOpenAbout = onOpenAbout,
         onBack = onBack
@@ -93,8 +115,10 @@ fun SettingsRoute(
 fun SettingsScreen(
     currentLanguageTag: String,
     versionName: String,
+    gimbalSubtitle: String = "",
     onChangeLanguage: (String) -> Unit,
     onOpenSystemLanguageSettings: () -> Unit,
+    onOpenGimbal: () -> Unit = {},
     onOpenLogs: () -> Unit,
     onOpenAbout: () -> Unit,
     onBack: () -> Unit
@@ -148,6 +172,20 @@ fun SettingsScreen(
                     shape = settingsGroupItemShape(index = 1, count = 2),
                     showChevron = true,
                     onClick = onOpenLogs
+                )
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            SettingsSectionHeader(title = stringResource(R.string.settings_section_hardware))
+
+            Column(verticalArrangement = Arrangement.spacedBy(GroupItemSpacing)) {
+                SettingsGroupItem(
+                    title = stringResource(R.string.gimbal_settings_title),
+                    subtitle = gimbalSubtitle.ifEmpty { stringResource(R.string.gimbal_summary_off) },
+                    shape = settingsGroupItemShape(index = 0, count = 1),
+                    showChevron = true,
+                    onClick = onOpenGimbal
                 )
             }
 

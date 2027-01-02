@@ -17,6 +17,7 @@
     <string name="action_back">戻る</string>
     <string name="action_save">保存</string>
     <string name="action_cancel">キャンセル</string>
+    <string name="action_close">閉じる</string>
     <string name="action_rename">名前を変更</string>
     <string name="action_retry">再試行</string>
     <string name="action_exit">終了</string>
@@ -182,6 +183,56 @@
     <string name="settings_section_general">一般</string>
     <string name="settings_section_about">このアプリについて</string>
     <string name="settings_logs_desc">トラブルシューティング用に診断ログを表示または共有</string>
+    <string name="settings_section_hardware">ハードウェア</string>
+
+    <!-- OM7 Gimbal Control -->
+    <string name="gimbal_settings_title">OM7 ジンバル</string>
+    <string name="gimbal_summary_off">オフ</string>
+    <string name="gimbal_enable_title">OM7 ジンバルを有効化</string>
+    <string name="gimbal_enable_desc">ペアリング済みビューアーから DJI Osmo Mobile 7 のパン・チルト・リセット・ホーム移動を操作できます</string>
+    <string name="gimbal_perm_nearby_rationale">Bluetooth で OM7 ジンバルをスキャン・接続するには「付近のデバイス」権限が必要です。</string>
+    <string name="gimbal_perm_location_rationale">Android 9–11 では Bluetooth で OM7 ジンバルをスキャンするために位置情報の権限が必要です。</string>
+    <string name="gimbal_turn_on_bt">オンにする</string>
+    <string name="gimbal_bonded_warning">ヒント: この OM7 は Android の Bluetooth 設定でペアリングされています。解除すると接続が安定します。</string>
+    <string name="gimbal_scan_title">OM7 ジンバルをペアリング</string>
+    <string name="gimbal_scan_pair">スキャンしてペアリング</string>
+    <string name="gimbal_scanning_hint">近くの DJI Osmo Mobile 7 を検索しています…</string>
+    <string name="gimbal_scan_waiting">OM7 ジンバルを検索中…</string>
+    <string name="gimbal_scan_empty">OM7 ジンバルが見つかりません。電源を入れて DJI Mimo を閉じてから再スキャンしてください。</string>
+    <string name="gimbal_scan_again">再スキャン</string>
+    <string name="gimbal_unnamed_device">OM7 ジンバル</string>
+    <string name="gimbal_disconnect">切断</string>
+    <string name="gimbal_forget">ジンバルを削除</string>
+    <string name="gimbal_speed_short_slow">S</string>
+    <string name="gimbal_speed_short_medium">M</string>
+    <string name="gimbal_speed_short_fast">F</string>
+    <string name="gimbal_invert_pan">パン方向を反転</string>
+    <string name="gimbal_invert_tilt">チルト方向を反転</string>
+    <string name="gimbal_keep_bt_connected_title">Bluetooth 接続を維持</string>
+    <string name="gimbal_keep_bt_connected_desc">待機中にカメラプレビューがオフになっても OM7 との接続を維持します。オフにすると省電力になります。</string>
+    <string name="gimbal_home_saved_fmt">ホーム: パン %1$s° · チルト %2$s°</string>
+    <string name="gimbal_home_not_set">ホーム: 未設定</string>
+    <string name="gimbal_set_home">ホーム登録</string>
+    <string name="gimbal_go_home">ホームへ</string>
+    <string name="gimbal_clear_home">消去</string>
+    <string name="gimbal_set_home_confirm_title">ホーム位置を保存しますか？</string>
+    <string name="gimbal_set_home_confirm_message">現在のジンバル角度でカメラ側のホーム位置を上書きしますか？</string>
+    <string name="gimbal_test_pad_title">ローカルテストパッド</string>
+    <string name="gimbal_center_hold_hint">中央長押しでリセット</string>
+    <string name="gimbal_cd_toggle">ジンバル操作を表示</string>
+    <string name="gimbal_status_connected">接続済み</string>
+    <string name="gimbal_status_connecting">接続中…</string>
+    <string name="gimbal_status_not_paired">未ペアリング</string>
+    <string name="gimbal_status_offline">ジンバル未接続</string>
+    <string name="gimbal_settings_subtitle_offline">%1$s オフライン</string>
+    <string name="gimbal_status_asleep">ジンバル折りたたみ／待機中</string>
+    <string name="gimbal_status_handle_active">本体スティック操作中</string>
+    <string name="gimbal_status_busy">別のビューアーが操作中</string>
+    <string name="gimbal_status_recentering">センター復帰中…</string>
+    <string name="gimbal_status_going_home">ホーム位置へ移動中…</string>
+    <string name="gimbal_status_shared_app">カメラ端末で DJI Mimo を閉じてください</string>
+    <string name="gimbal_status_bt_off">カメラ端末の Bluetooth がオフです</string>
+    <string name="gimbal_status_permission_needed">カメラ端末で付近のデバイス権限が必要です</string>
 
     <!-- Language Picker -->
     <string name="language_picker_title">アプリの言語</string>

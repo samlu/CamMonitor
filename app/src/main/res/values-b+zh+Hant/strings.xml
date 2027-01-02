@@ -17,6 +17,7 @@
     <string name="action_back">返回</string>
     <string name="action_save">儲存</string>
     <string name="action_cancel">取消</string>
+    <string name="action_close">關閉</string>
     <string name="action_rename">重新命名</string>
     <string name="action_retry">重試</string>
     <string name="action_exit">退出</string>
@@ -182,6 +183,56 @@
     <string name="settings_section_general">一般</string>
     <string name="settings_section_about">關於</string>
     <string name="settings_logs_desc">檢視或分享診斷記錄以協助排解問題</string>
+    <string name="settings_section_hardware">硬體配件</string>
+
+    <!-- OM7 Gimbal Control -->
+    <string name="gimbal_settings_title">OM7 雲台</string>
+    <string name="gimbal_summary_off">已關閉</string>
+    <string name="gimbal_enable_title">啟用 OM7 雲台</string>
+    <string name="gimbal_enable_desc">允許已配對的觀看端遠端操控 DJI Osmo Mobile 7 的左右平移、上下俯仰、回正與回到原位</string>
+    <string name="gimbal_perm_nearby_rationale">需要「鄰近裝置」權限，才能透過藍牙掃描並連線至 OM7 雲台。</string>
+    <string name="gimbal_perm_location_rationale">Android 9–11 需要「位置」權限，才能透過藍牙掃描 OM7 雲台。</string>
+    <string name="gimbal_turn_on_bt">開啟藍牙</string>
+    <string name="gimbal_bonded_warning">提示：此 OM7 已在系統藍牙中配對，建議先解除系統配對以提升連線穩定度。</string>
+    <string name="gimbal_scan_title">配對 OM7 雲台</string>
+    <string name="gimbal_scan_pair">掃描並配對</string>
+    <string name="gimbal_scanning_hint">正在搜尋附近的 DJI Osmo Mobile 7 雲台…</string>
+    <string name="gimbal_scan_waiting">正在搜尋 OM7 雲台…</string>
+    <string name="gimbal_scan_empty">找不到 OM7 雲台。請確認 OM7 已開機並關閉 DJI Mimo 後再重新掃描。</string>
+    <string name="gimbal_scan_again">重新掃描</string>
+    <string name="gimbal_unnamed_device">OM7 雲台</string>
+    <string name="gimbal_disconnect">中斷連線</string>
+    <string name="gimbal_forget">移除雲台</string>
+    <string name="gimbal_speed_short_slow">S</string>
+    <string name="gimbal_speed_short_medium">M</string>
+    <string name="gimbal_speed_short_fast">F</string>
+    <string name="gimbal_invert_pan">反轉左右方向</string>
+    <string name="gimbal_invert_tilt">反轉上下方向</string>
+    <string name="gimbal_keep_bt_connected_title">保持藍牙連線</string>
+    <string name="gimbal_keep_bt_connected_desc">待機關閉鏡頭預覽時維持 OM7 藍牙連線；關閉可節省電力。</string>
+    <string name="gimbal_home_saved_fmt">已存原位：水平 %1$s° · 俯仰 %2$s°</string>
+    <string name="gimbal_home_not_set">已存原位：尚未設定</string>
+    <string name="gimbal_set_home">設為原位</string>
+    <string name="gimbal_go_home">回到原位</string>
+    <string name="gimbal_clear_home">清除</string>
+    <string name="gimbal_set_home_confirm_title">儲存原位角度？</string>
+    <string name="gimbal_set_home_confirm_message">是否將目前的雲台角度覆寫為鏡頭的預設原位？</string>
+    <string name="gimbal_test_pad_title">本機測試搖桿</string>
+    <string name="gimbal_center_hold_hint">長按中心 0.6 秒回正</string>
+    <string name="gimbal_cd_toggle">切換雲台控制</string>
+    <string name="gimbal_status_connected">已連線</string>
+    <string name="gimbal_status_connecting">連線中…</string>
+    <string name="gimbal_status_not_paired">尚未配對</string>
+    <string name="gimbal_status_offline">雲台未連線</string>
+    <string name="gimbal_settings_subtitle_offline">%1$s 未連線</string>
+    <string name="gimbal_status_asleep">雲台已折疊／待機</string>
+    <string name="gimbal_status_handle_active">實體搖桿操作中</string>
+    <string name="gimbal_status_busy">另一位觀看端正在控制</string>
+    <string name="gimbal_status_recentering">正在回正…</string>
+    <string name="gimbal_status_going_home">正在回到原位…</string>
+    <string name="gimbal_status_shared_app">請先關閉鏡頭手機上的 DJI Mimo</string>
+    <string name="gimbal_status_bt_off">鏡頭手機的藍牙已關閉</string>
+    <string name="gimbal_status_permission_needed">鏡頭手機缺少鄰近裝置權限</string>
 
     <!-- Language Picker -->
     <string name="language_picker_title">應用程式語言</string>

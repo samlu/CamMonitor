@@ -20,11 +20,33 @@ export const PTT_IDLE_RELEASE_MS = 15_000;
 
 export const MAX_ICE_CANDIDATES = 200;
 export const MAX_DATACHANNEL_BYTES = 4_096;
+export const GIMBAL_DATACHANNEL_BUFFERED_LIMIT = 16_384;
 export const MAX_SDP_CHARS = 32_768;
 export const MAX_SDP_LINES = 512;
 export const MAX_SDP_MEDIA_SECTIONS = 3;
 const ALLOWED_SDP_MEDIA_TYPES = new Set(["video", "audio", "application"]);
 const VALID_NIGHT_MODES = new Set(["AUTO", "NIGHT", "NORMAL"]);
+const VALID_GIMBAL_STATES = new Set(["UNAVAILABLE", "DISCONNECTED", "CONNECTING", "CONNECTED", "ERROR"]);
+const VALID_GIMBAL_AUTO_OPS = new Set(["NONE", "RECENTER", "GO_HOME"]);
+const VALID_GIMBAL_SPEEDS = new Set(["SLOW", "MEDIUM", "FAST"]);
+const VALID_GIMBAL_ERRORS = new Set([
+  "SHARED_APP",
+  "BT_OFF",
+  "PERMISSION",
+  "CONNECT_FAILED",
+  "RECENTER_FAILED",
+  "SET_HOME_FAILED",
+  "GO_HOME_FAILED",
+  "NO_HOME"
+]);
+
+function roundTo(value, scale) {
+  return Math.round(value * scale) / scale;
+}
+
+function isFiniteInRange(value, min, max) {
+  return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
+}
 
 export const ICE_SERVERS = APP_CONFIG.webrtc.iceServers;
 
@@ -95,7 +117,43 @@ export const ControlCommand = {
     mode: String(mode),
     active: Boolean(active)
   }),
-  fpsReport: (fps) => ({ cmd: "FPS_REPORT", fps: Number(fps) })
+  fpsReport: (fps) => ({ cmd: "FPS_REPORT", fps: Number(fps) }),
+  gimbalMove: (yaw, pitch, speed = null) => {
+    const out = {
+      cmd: "GIMBAL_MOVE",
+      yaw: roundTo(Math.max(-1, Math.min(1, Number(yaw) || 0)), 1000),
+      pitch: roundTo(Math.max(-1, Math.min(1, Number(pitch) || 0)), 1000)
+    };
+    if (typeof speed === "string" && VALID_GIMBAL_SPEEDS.has(speed)) {
+      out.speed = speed;
+    }
+    return out;
+  },
+  gimbalStop: () => ({ cmd: "GIMBAL_STOP" }),
+  gimbalRecenter: () => ({ cmd: "GIMBAL_RECENTER" }),
+  gimbalSetHome: () => ({ cmd: "GIMBAL_SET_HOME" }),
+  gimbalGoHome: () => ({ cmd: "GIMBAL_GO_HOME" }),
+  gimbalCancel: () => ({ cmd: "GIMBAL_CANCEL" }),
+  gimbalStatus: (opts = {}) => {
+    const out = {
+      cmd: "GIMBAL_STATUS",
+      available: Boolean(opts.available),
+      state: VALID_GIMBAL_STATES.has(opts.state) ? opts.state : "UNAVAILABLE",
+      asleep: Boolean(opts.asleep),
+      handleActive: Boolean(opts.handleActive),
+      autoOp: VALID_GIMBAL_AUTO_OPS.has(opts.autoOp) ? opts.autoOp : "NONE",
+      hasHome: Boolean(opts.hasHome),
+      speed: VALID_GIMBAL_SPEEDS.has(opts.speed) ? opts.speed : "MEDIUM",
+      busy: Boolean(opts.busy)
+    };
+    if (isFiniteInRange(opts.pan, -180, 180)) out.pan = roundTo(opts.pan, 10);
+    if (isFiniteInRange(opts.pitch, -180, 180)) out.pitch = roundTo(opts.pitch, 10);
+    if (isFiniteInRange(opts.bat, 0, 100)) out.bat = Math.round(opts.bat);
+    if (isFiniteInRange(opts.homePan, -180, 180)) out.homePan = roundTo(opts.homePan, 10);
+    if (isFiniteInRange(opts.homePitch, -180, 180)) out.homePitch = roundTo(opts.homePitch, 10);
+    if (typeof opts.error === "string" && VALID_GIMBAL_ERRORS.has(opts.error)) out.error = opts.error;
+    return out;
+  }
 };
 
 export function parseControlCommand(jsonStr) {
@@ -139,6 +197,66 @@ export function parseControlCommand(jsonStr) {
           return null;
         }
         return { cmd: "FPS_REPORT", fps: Math.round(obj.fps) };
+      case "GIMBAL_MOVE": {
+        if (!isFiniteInRange(obj.yaw, -1, 1) || !isFiniteInRange(obj.pitch, -1, 1)) return null;
+        const speed = obj.speed == null ? null : obj.speed;
+        if (speed !== null && (typeof speed !== "string" || !VALID_GIMBAL_SPEEDS.has(speed))) {
+          return null;
+        }
+        const out = { cmd: "GIMBAL_MOVE", yaw: obj.yaw, pitch: obj.pitch };
+        if (speed !== null) out.speed = speed;
+        return out;
+      }
+      case "GIMBAL_STOP":
+        return { cmd: "GIMBAL_STOP" };
+      case "GIMBAL_RECENTER":
+        return { cmd: "GIMBAL_RECENTER" };
+      case "GIMBAL_SET_HOME":
+        return { cmd: "GIMBAL_SET_HOME" };
+      case "GIMBAL_GO_HOME":
+        return { cmd: "GIMBAL_GO_HOME" };
+      case "GIMBAL_CANCEL":
+        return { cmd: "GIMBAL_CANCEL" };
+      case "GIMBAL_STATUS": {
+        if (typeof obj.available !== "boolean") return null;
+        if (typeof obj.state !== "string" || !VALID_GIMBAL_STATES.has(obj.state)) return null;
+        const pan = obj.pan == null ? null : obj.pan;
+        if (pan !== null && !isFiniteInRange(pan, -180, 180)) return null;
+        const pitch = obj.pitch == null ? null : obj.pitch;
+        if (pitch !== null && !isFiniteInRange(pitch, -180, 180)) return null;
+        const bat = obj.bat == null ? null : obj.bat;
+        if (bat !== null && !isFiniteInRange(bat, 0, 100)) return null;
+        const autoOp = obj.autoOp == null ? "NONE" : obj.autoOp;
+        if (typeof autoOp !== "string" || !VALID_GIMBAL_AUTO_OPS.has(autoOp)) return null;
+        const homePan = obj.homePan == null ? null : obj.homePan;
+        if (homePan !== null && !isFiniteInRange(homePan, -180, 180)) return null;
+        const homePitch = obj.homePitch == null ? null : obj.homePitch;
+        if (homePitch !== null && !isFiniteInRange(homePitch, -180, 180)) return null;
+        const speed = obj.speed == null ? "MEDIUM" : obj.speed;
+        if (typeof speed !== "string" || !VALID_GIMBAL_SPEEDS.has(speed)) return null;
+        const error = obj.error == null ? null : obj.error;
+        if (error !== null && (typeof error !== "string" || !VALID_GIMBAL_ERRORS.has(error))) {
+          return null;
+        }
+        const parsed = {
+          cmd: "GIMBAL_STATUS",
+          available: obj.available,
+          state: obj.state,
+          asleep: Boolean(obj.asleep),
+          handleActive: Boolean(obj.handleActive),
+          autoOp,
+          hasHome: Boolean(obj.hasHome),
+          speed,
+          busy: Boolean(obj.busy)
+        };
+        if (pan !== null) parsed.pan = pan;
+        if (pitch !== null) parsed.pitch = pitch;
+        if (bat !== null) parsed.bat = Math.round(bat);
+        if (homePan !== null) parsed.homePan = homePan;
+        if (homePitch !== null) parsed.homePitch = homePitch;
+        if (error !== null) parsed.error = error;
+        return parsed;
+      }
       default:
         return null;
     }
@@ -404,11 +522,14 @@ export function createWebRtcViewerSession({
     }, PTT_IDLE_RELEASE_MS);
   }
 
-  function sendCommand(cmdObj) {
+  function sendCommand(cmdObj, { skipIfCongested = false } = {}) {
     const payload = JSON.stringify(cmdObj);
     const openChannels = Array.from(dataChannels).filter((dc) => dc.readyState === "open");
     if (openChannels.length === 0) return false;
     const target = openChannels[openChannels.length - 1];
+    if (skipIfCongested && (target.bufferedAmount || 0) > GIMBAL_DATACHANNEL_BUFFERED_LIMIT) {
+      return false;
+    }
     try {
       target.send(payload);
       return true;
@@ -1053,6 +1174,13 @@ export function createWebRtcViewerSession({
     setTorch: (enabled) => sendCommand(ControlCommand.torch(enabled)),
     setNightMode: (mode) => sendCommand(ControlCommand.setNightMode(mode)),
     queryBattery: () => sendCommand(ControlCommand.queryBattery()),
+    moveGimbal: (yaw, pitch, speed) =>
+      sendCommand(ControlCommand.gimbalMove(yaw, pitch, speed), { skipIfCongested: true }),
+    stopGimbal: () => sendCommand(ControlCommand.gimbalStop()),
+    recenterGimbal: () => sendCommand(ControlCommand.gimbalRecenter()),
+    setGimbalHome: () => sendCommand(ControlCommand.gimbalSetHome()),
+    goGimbalHome: () => sendCommand(ControlCommand.gimbalGoHome()),
+    cancelGimbal: () => sendCommand(ControlCommand.gimbalCancel()),
     startPtt,
     stopPtt,
     close() {

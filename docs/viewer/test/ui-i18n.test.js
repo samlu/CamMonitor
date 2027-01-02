@@ -10,6 +10,7 @@ import {
 import { logger, redactLogTextForExport } from "../src/logger.js";
 import {
   computeRotatedVideoLayout,
+  createGimbalThrottler,
   detectAndroidBrowser,
   detectDefaultViewerName,
   detectIosSafariBanner,
@@ -17,6 +18,7 @@ import {
   formatRelativeLastConnected,
   getLanguageOptionLabel,
   LANGUAGE_OPTIONS,
+  normalizeJoystickVector,
   sanitizeDeviceName
 } from "../src/ui.js";
 
@@ -173,4 +175,31 @@ test("settings language options resolve localized Auto and fixed native names", 
   assert.equal(getLanguageOptionLabel("zh-Hans", en), "简体中文");
   assert.equal(getLanguageOptionLabel("ja", en), "日本語");
   assert.equal(getLanguageOptionLabel("unknown", en), "Auto");
+});
+
+test("normalizeJoystickVector circularly clamps and flips Y axis", () => {
+  const up = normalizeJoystickVector(0, -100, 50);
+  assert.equal(up.yaw, 0);
+  assert.equal(up.pitch, 1);
+  assert.equal(up.mag, 1);
+
+  const diag = normalizeJoystickVector(100, 100, 50);
+  assert.ok(Math.abs(diag.mag - 1) < 1e-6);
+  assert.ok(diag.yaw > 0 && diag.pitch < 0);
+
+  const zero = normalizeJoystickVector(10, 10, 0);
+  assert.deepEqual(zero, { yaw: 0, pitch: 0, mag: 0 });
+});
+
+test("createGimbalThrottler enforces 80ms drag throttle and 150ms keepalive", () => {
+  const th = createGimbalThrottler({ sendIntervalMs: 80, keepaliveIntervalMs: 150 });
+  assert.equal(th.shouldSendMove(1000, 0, 0), false);
+  assert.equal(th.shouldSendMove(1000, 0.5, 0), true);
+  assert.equal(th.shouldSendMove(1040, 0.6, 0), false);
+  assert.equal(th.shouldSendMove(1080, 0.7, 0), true);
+  assert.equal(th.shouldSendKeepalive(1200), false);
+  assert.equal(th.shouldSendKeepalive(1230), true);
+  th.reset();
+  assert.equal(th.shouldSendKeepalive(2000), false);
+  assert.equal(th.shouldSendMove(2000, -0.2, 0.3), true);
 });

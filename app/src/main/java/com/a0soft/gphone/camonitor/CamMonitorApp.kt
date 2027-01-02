@@ -4,6 +4,8 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import com.a0soft.gphone.camonitor.data.camera.TorchManager
+import com.a0soft.gphone.camonitor.data.gimbal.AndroidGimbalPreferences
+import com.a0soft.gphone.camonitor.data.gimbal.Om7GimbalManager
 import com.a0soft.gphone.camonitor.data.security.DefaultSecurityRepository
 import com.a0soft.gphone.camonitor.data.security.SecurityRepository
 import com.a0soft.gphone.camonitor.data.signaling.MqttSignalingClient
@@ -32,6 +34,8 @@ class CamMonitorApp : Application() {
         private set
     lateinit var torchManager: TorchManager
         private set
+    lateinit var gimbalManager: Om7GimbalManager
+        private set
 
     override fun attachBaseContext(base: android.content.Context) {
         super.attachBaseContext(com.a0soft.gphone.camonitor.ui.common.LocaleHelper.getLocalizedContext(base))
@@ -50,6 +54,10 @@ class CamMonitorApp : Application() {
         signalingClient = MqttSignalingClient(securityRepository, this, timeProvider)
         webRtcManager = WebRtcManager(this)
         torchManager = TorchManager(this)
+        gimbalManager = Om7GimbalManager(
+            context = this,
+            prefs = AndroidGimbalPreferences(this)
+        )
 
         com.a0soft.gphone.camonitor.ui.common.AppLifecycleObserver.init(this)
         createNotificationChannel()

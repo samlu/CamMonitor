@@ -142,6 +142,7 @@
         <button id="ctrl-night-btn" class="ctrl-btn" type="button">🌙 <span id="ctrl-night-label">Auto</span></button>
         <button id="ctrl-rotate-btn" class="ctrl-btn" type="button">⟳ <span data-i18n="ctrl_rotate">Rotate</span></button>
         <button id="ctrl-fit-btn" class="ctrl-btn" type="button">⛶ <span id="ctrl-fit-label">Fit</span></button>
+        <button id="ctrl-gimbal-btn" class="ctrl-btn hidden" type="button" aria-label="Gimbal">🕹 <span data-i18n="gimbal_btn">Gimbal</span></button>
         <button id="ctrl-ptt-btn" class="ptt-btn" type="button">🎙️ <span id="ctrl-ptt-label">Hold to Talk</span></button>
         <button id="ctrl-fullscreen-btn" class="ctrl-btn" type="button">⛶ <span data-i18n="ctrl_fullscreen">Fullscreen</span></button>
       </div>
@@ -149,6 +150,46 @@
 
     <div id="viewer-center-overlay" class="center-overlay hidden">
       <div id="viewer-status-card" class="status-card"></div>
+    </div>
+
+    <!-- Floating OM7 Gimbal Overlay -->
+    <div id="gimbal-overlay" class="gimbal-overlay hidden" role="region" aria-label="Gimbal Control">
+      <div class="gimbal-pad-col">
+        <div id="gimbal-pad" class="gimbal-pad" aria-label="Pan Tilt Joystick">
+          <div class="gimbal-crosshair-h" aria-hidden="true"></div>
+          <div class="gimbal-crosshair-v" aria-hidden="true"></div>
+          <div class="gimbal-deadzone-ring" aria-hidden="true"></div>
+          <svg class="gimbal-hold-svg" viewBox="0 0 100 100" aria-hidden="true">
+            <circle id="gimbal-hold-arc" class="gimbal-hold-arc" cx="50" cy="50" r="24" />
+          </svg>
+          <div id="gimbal-puck" class="gimbal-puck" aria-hidden="true"></div>
+        </div>
+        <div class="gimbal-sub-hint" data-i18n="gimbal_center_hold_hint">Hold center to re-center</div>
+      </div>
+      <div class="gimbal-controls-col">
+        <div class="gimbal-header">
+          <div class="gimbal-telemetry-group">
+            <span id="gimbal-telemetry" class="gimbal-telemetry">P --° T --°</span>
+            <span id="gimbal-battery" class="gimbal-battery hidden">
+              <svg class="gimbal-battery-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M15.67 4H14V2h-4v2H8.33C7.6 4 7 4.6 7 5.33v15.33C7 21.4 7.6 22 8.33 22h7.33c.74 0 1.34-.6 1.34-1.33V5.33C17 4.6 16.4 4 15.67 4z"/>
+              </svg>
+              <span id="gimbal-battery-text"></span>
+            </span>
+          </div>
+          <button id="gimbal-close-btn" class="gimbal-close-btn" type="button" aria-label="Close">×</button>
+        </div>
+        <div id="gimbal-hint" class="gimbal-hint hidden"></div>
+        <div class="gimbal-speed-row" role="group" aria-label="Speed">
+          <button class="gimbal-speed-chip" type="button" data-speed="SLOW">S</button>
+          <button class="gimbal-speed-chip active" type="button" data-speed="MEDIUM">M</button>
+          <button class="gimbal-speed-chip" type="button" data-speed="FAST">F</button>
+        </div>
+        <div class="gimbal-home-row">
+          <button id="gimbal-set-home-btn" class="btn-outline gimbal-home-btn" type="button" data-i18n="gimbal_set_home">Set Home</button>
+          <button id="gimbal-go-home-btn" class="btn-tonal gimbal-home-btn" type="button" data-i18n="gimbal_go_home">Go Home</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -232,6 +273,18 @@
       <div class="modal-actions about-actions">
         <a id="about-github-link" class="btn-primary about-link-btn" href="https://github.com/samlu/CamMonitor" target="_blank" rel="noopener noreferrer" data-i18n="about_view_on_github">View on GitHub</a>
         <button id="about-close-btn" class="btn-outline" type="button" data-i18n="action_close">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Gimbal Set Home Confirmation Modal -->
+  <div id="gimbal-set-home-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="gimbal-set-home-title">
+    <div class="modal">
+      <h2 id="gimbal-set-home-title" class="modal-title" data-i18n="gimbal_set_home_confirm_title">Save Home Position?</h2>
+      <p class="muted" data-i18n="gimbal_set_home_confirm_message">Overwrite the camera's saved Home position with the current gimbal angle?</p>
+      <div class="modal-actions">
+        <button id="gimbal-set-home-cancel-btn" class="btn-outline" type="button" data-i18n="action_cancel">Cancel</button>
+        <button id="gimbal-set-home-confirm-btn" class="btn-primary" type="button" data-i18n="action_save">Save</button>
       </div>
     </div>
   </div>
