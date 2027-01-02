@@ -1037,7 +1037,7 @@ To guarantee that every pre-release and final release provides a strictly monoto
   * Enforces per-attempt `sid`, caps remote/local ICE candidates at `200`, caps DataChannel payloads at `4 KB` with numeric/enum bounds validation, renders diagnostic logs exclusively via safe DOM `textContent`, and redacts full RFC-4122 UUIDs in `logger.exportText()` (matching Android `AppLogger.redactLogTextForExport()`).
   * Service Worker (`docs/viewer/sw.js`, `cammonitor-viewer-v21`) uses **network-first** with `{ cache: "no-cache" }` ETag revalidation for HTML/CSS/`src/*.js` (bypassing GitHub Pages' 10-min HTTP `max-age`), `updateViaCache: "none"` registration, and `controllerchange` auto-reload when idle (deferred until `exitViewer()` if a live stream is active); **cache-first** for version-pinned `vendor/*` and `icons/*`, plus a separate lazy `cammonitor-mediapipe-0.10.35` cache for `./vendor/mediapipe/`.
 * **Automated Verification Suites:**
-  * `node --test docs/viewer/test/*.test.js` (`config.test.js`, `crypto.test.js`, `pairing.test.js`, `signaling.test.js`, `storage.test.js`, `tracker.test.js`, `ui-i18n.test.js`, `webrtc.test.js` — 60 tests).
+  * `node --test docs/viewer/test/*.test.js` (`config.test.js`, `crypto.test.js`, `pairing.test.js`, `signaling.test.js`, `storage.test.js`, `tracker.test.js`, `ui-i18n.test.js`, `webrtc.test.js` — 71 tests).
   * `.\gradlew.bat testDebugUnitTest` (257 JVM tests across 41 suites, including crypto/interop, signaling, gimbal, `ActiveTrackTrackerTest`, `ActiveTrackServoControllerTest`, `ActiveTrackStateMachineTest`, `ActiveTrackYuvConverterTest`, and 4-locale `LocaleResourcesTest`).
 
 ---
@@ -1066,7 +1066,7 @@ To guarantee that every pre-release and final release provides a strictly monoto
   * Pure-JS `tracker.js` mirrors Phase 1 1:1 (IoU + velocity tracker, `26%` nose-tip framing with smooth top-clip blend, `-userRotationDeg` inverse rotation, damped non-reversing PD + exact `om7lib` curve pre-compensation, `300 ms` stop / `3 s` auto-untrack / `15 s` `GO_HOME`/`RECENTER` state machine, plus stale-track expiration filtering in `transitionToLostSelecting`).
   * Vendored `@mediapipe/tasks-vision@0.10.35` (`vision_bundle.mjs`, SIMD/non-SIMD WASM) + `efficientdet_lite0_int8.tflite` under `docs/viewer/vendor/mediapipe/` (SHA-256 recorded in `docs/viewer/vendor/VERSIONS.txt`), lazy-imported on first tap of **Track** (`RunningMode: "IMAGE"`, `delegate: "CPU"`, `<= 320 px` rotated offscreen `<canvas>`, `~8 Hz` / `125 ms` cadence), cached separately in `cammonitor-mediapipe-0.10.35`.
   * `#active-track-canvas` sizes to the post-rotation visual dimensions of `#remote-video` (`transform: none`, DPR-capped at `2x`), keeping boxes/reticles aligned across Fit/Fill and `0°/90°/180°/270°` rotations; `#active-track-pill` dynamically clears `.hud-bar` or `#floating-battery` by `8 px`; `Escape` turns off ActiveTrack before exiting Viewer; `visibilitychange` / `pagehide` / `!available` stop and dispose cleanly.
-  * Zero `innerHTML`/`outerHTML`; 4-locale parity across all `25` Web `active_track_*` keys (`active_track_btn` + `24` mirroring Android). Verified by `tracker.test.js` and `config.test.js` (`60/60` passing).
+  * Zero `innerHTML`/`outerHTML`; 4-locale parity across all `25` Web `active_track_*` keys (`active_track_btn` + `24` mirroring Android). Verified by `tracker.test.js` and `config.test.js` (`71/71` passing).
 
 
 
