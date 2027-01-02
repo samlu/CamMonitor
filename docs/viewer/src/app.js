@@ -238,6 +238,19 @@ function cancelGimbalCenterHold() {
   setGimbalHoldProgress(0);
 }
 
+function triggerGimbalRecenterFeedback() {
+  try {
+    navigator.vibrate?.([40, 30, 40]);
+  } catch (_) {}
+  const pad = $("gimbal-pad");
+  if (pad) {
+    pad.classList.remove("recenter-pulse");
+    // Restart CSS keyframe animation cleanly on repeated re-centers
+    void pad.offsetWidth;
+    pad.classList.add("recenter-pulse");
+  }
+}
+
 function startGimbalCenterHold() {
   cancelGimbalCenterHold();
   gimbalHoldTriggered = false;
@@ -250,7 +263,7 @@ function startGimbalCenterHold() {
       cancelGimbalCenterHold();
       stopGimbalMotion();
       if (isGimbalControlsEnabled()) {
-        navigator.vibrate?.(25);
+        triggerGimbalRecenterFeedback();
         activeSession?.recenterGimbal();
       }
       return;

@@ -138,7 +138,7 @@ export function getLanguageOptionLabel(pref, t) {
 }
 
 export const GIMBAL_DEADZONE_RADIUS = 0.08;
-export const GIMBAL_CENTER_HOLD_RADIUS = 0.25;
+export const GIMBAL_CENTER_HOLD_RADIUS = 0.35;
 export const GIMBAL_CENTER_HOLD_MS = 600;
 export const GIMBAL_SEND_INTERVAL_MS = 80;
 export const GIMBAL_KEEPALIVE_INTERVAL_MS = 150;

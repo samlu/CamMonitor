@@ -1016,6 +1016,19 @@ button {
   cursor: not-allowed;
 }
 
+@keyframes gimbalRecenterPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(0, 229, 255, 0.75);
+  }
+  100% {
+    box-shadow: 0 0 0 18px rgba(0, 229, 255, 0);
+  }
+}
+
+.gimbal-pad.recenter-pulse {
+  animation: gimbalRecenterPulse 360ms ease-out;
+}
+
 .gimbal-crosshair-h {
   position: absolute;
   left: 10px;

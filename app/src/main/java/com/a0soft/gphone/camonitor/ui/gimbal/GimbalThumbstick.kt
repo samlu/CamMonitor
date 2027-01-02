@@ -1,5 +1,16 @@
 package com.a0soft.gphone.camonitor.ui.gimbal
 
+import android.content.Context
+import android.media.AudioAttributes
+import android.os.Build
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.view.HapticFeedbackConstants
+import android.view.View
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -21,9 +32,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -45,7 +55,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.hypot
 
-const val GIMBAL_CENTER_HOLD_RADIUS = 0.25f
+const val GIMBAL_CENTER_HOLD_RADIUS = 0.35f
 const val GIMBAL_CENTER_HOLD_MS = 600L
 const val GIMBAL_DEADZONE_RADIUS = 0.08f
 const val GIMBAL_SEND_INTERVAL_MS = 80L
@@ -122,7 +132,8 @@ fun GimbalThumbstick2D(
     val currentOnDragActive by rememberUpdatedState(onDragActiveChange)
 
     val scope = rememberCoroutineScope()
-    val haptics = LocalHapticFeedback.current
+    val view = LocalView.current
+    val recenterPulse = remember { Animatable(0f) }
 
     val surfaceColor = MaterialTheme.colorScheme.surfaceContainerHighest
     val ringColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
@@ -186,7 +197,12 @@ fun GimbalThumbstick2D(
                                 }
                                 recenterTriggered = true
                                 centerHoldProgress = 0f
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                triggerRecenterHaptic(view)
+                                scope.launch {
+                                    recenterPulse.snapTo(0f)
+                                    recenterPulse.animateTo(1f, animationSpec = tween(durationMillis = 360))
+                                    recenterPulse.snapTo(0f)
+                                }
                                 currentOnRelease()
                                 currentOnRecenter()
                             }
@@ -258,7 +274,7 @@ fun GimbalThumbstick2D(
 
         // Center-hold 600 ms Re-center progress arc
         if (centerHoldProgress > 0f) {
-            val arcRadius = radius * GIMBAL_CENTER_HOLD_RADIUS + 8.dp.toPx()
+            val arcRadius = (radius * GIMBAL_CENTER_HOLD_RADIUS + 4.dp.toPx()).coerceAtMost(radius - 6.dp.toPx())
             drawArc(
                 color = primaryColor,
                 startAngle = -90f,
@@ -267,6 +283,18 @@ fun GimbalThumbstick2D(
                 topLeft = Offset(center.x - arcRadius, center.y - arcRadius),
                 size = androidx.compose.ui.geometry.Size(arcRadius * 2f, arcRadius * 2f),
                 style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+            )
+        }
+
+        // Visual confirmation pulse after Re-center fires
+        if (recenterPulse.value > 0f) {
+            val pulseRadius = radius * (0.35f + 0.65f * recenterPulse.value)
+            val pulseAlpha = (1f - recenterPulse.value) * 0.75f
+            drawCircle(
+                color = primaryColor.copy(alpha = pulseAlpha),
+                radius = pulseRadius,
+                center = center,
+                style = Stroke(width = 3.dp.toPx())
             )
         }
 
@@ -666,6 +694,53 @@ fun GimbalOverlayCard(
                     Text(stringResource(R.string.action_cancel))
                 }
             }
+        )
+    }
+}
+
+/**
+ * Plays a distinct double-pulse touch haptic when center-hold Re-center triggers.
+ * Uses `VibrationAttributes.USAGE_TOUCH` (API 33+) / `AudioAttributes` (API 28–32) so OS Touch
+ * feedback preferences are respected, falling back to `View.performHapticFeedback` if unavailable.
+ */
+private fun triggerRecenterHaptic(view: View) {
+    val context = view.context
+    val playedViaVibrator = try {
+        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+        if (vibrator != null && vibrator.hasVibrator()) {
+            val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                VibrationEffect.createPredefined(VibrationEffect.EFFECT_DOUBLE_CLICK)
+            } else {
+                VibrationEffect.createWaveform(longArrayOf(0L, 40L, 30L, 40L), -1)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(
+                    effect,
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+            }
+            true
+        } else {
+            false
+        }
+    } catch (_: Exception) {
+        false
+    }
+    if (!playedViaVibrator) {
+        view.performHapticFeedback(
+            HapticFeedbackConstants.LONG_PRESS,
+            HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
         )
     }
 }
